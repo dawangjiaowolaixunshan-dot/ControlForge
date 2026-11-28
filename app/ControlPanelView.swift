@@ -1,0 +1,947 @@
+import AppKit
+import CoreAudio
+import SwiftUI
+
+struct ControlPanelView: View {
+    @ObservedObject var store: ControlCenterStore
+    @ObservedObject var hotKeys: HotKeyCenter
+    @Binding var isPinned: Bool
+    let dismissPanel: () -> Void
+    let quitApp: () -> Void
+
+    @State private var showSettings = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            headerBar
+
+            if let toast = store.toast {
+                toastBanner(toast)
+            }
+
+            if !store.hasScreenPermission {
+                permissionWarningBanner
+            }
+
+            if store.recorder.external_capture_count > 0 {
+                stuckExternalBanner
+            }
+
+            if showSettings {
+                ScrollView(.vertical, showsIndicators: false) {
+                    settingsSection
+                        .padding(.bottom, 4)
+                }
+                .frame(maxHeight: 545)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 10) {
+                        recordingCard
+                        screenshotCard
+                        audioAndDisplayCard
+                        quickTilesGrid
+                        recentHistoryCard
+                    }
+                    .padding(.bottom, 4)
+                }
+                .frame(maxHeight: 545)
+            }
+        }
+        .padding(12)
+        .frame(width: 376)
+        .background(VisualEffectBlur())
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+    }
+
+    // MARK: - 顶栏
+
+    private var headerBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: store.recorder.isRecording ? "record.circle.fill" : "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(store.recorder.isRecording ? .red : .accentColor)
+                Text("控台")
+                    .font(.system(size: 14, weight: .semibold))
+                statusPill
+            }
+
+            Spacer()
+
+            Text(hotKeys.label(for: .togglePanel))
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .help("全局快捷键 \(hotKeys.label(for: .togglePanel)) 随时呼出或收起控台")
+
+            Button {
+                isPinned.toggle()
+            } label: {
+                Image(systemName: isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(isPinned ? .accentColor : .secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isPinned ? "已固定面板（点击取消固定）" : "固定面板在右上角不自动收起")
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showSettings.toggle()
+                }
+            } label: {
+                Image(systemName: showSettings ? "chevron.left.circle.fill" : "gearshape")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(showSettings ? "返回控制面板" : "目录与偏好设置")
+
+            Button {
+                store.refreshAll()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("立即同步硬件与录屏状态")
+
+            Button {
+                quitApp()
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("退出控台")
+        }
+    }
+
+    private var statusPill: some View {
+        let (label, color): (String, Color) = {
+            if store.recorder.isRecording {
+                return ("录屏中 \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))", .red)
+            } else if store.recorder.isStopping {
+                return ("正在收尾…", .orange)
+            } else if store.recorder.phase == "error" {
+                return ("录屏异常", .orange)
+            } else {
+                return ("就绪", .green)
+            }
+        }()
+
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundColor(color == .green ? .secondary : color)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.12))
+        .clipShape(Capsule())
+    }
+
+    // MARK: - 提示条与外部卡死预警
+
+    private func toastBanner(_ toast: ToastMessage) -> some View {
+        let color: Color = {
+            switch toast.kind {
+            case .info: return .accentColor
+            case .success: return .green
+            case .warning: return .orange
+            case .error: return .red
+            }
+        }()
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(toast.text)
+                .font(.system(size: 11.5))
+                .foregroundColor(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(color.opacity(0.13))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(color.opacity(0.32), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    private var permissionWarningBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.shield.fill")
+                .foregroundColor(.orange)
+                .font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("录屏权限尚未生效")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text("新版重编译后需在设置里先点减号删旧项再重开")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button("去授权") {
+                _ = SystemHardware.requestScreenCapturePermission()
+                SystemHardware.openScreenCapturePrivacySettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.small)
+        }
+        .padding(9)
+        .background(Color.orange.opacity(0.14))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var stuckExternalBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("检测到 \(store.recorder.external_capture_count) 个系统残留录屏/截屏进程")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text("可能导致苹果原生控制中心按钮假死")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button("强杀清理") {
+                store.emergencyResetRecording()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.small)
+        }
+        .padding(9)
+        .background(Color.orange.opacity(0.14))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - 卡片 1：防卡死录屏
+
+    private var recordingCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("防卡死录屏", systemImage: "video.circle.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(store.recorder.isRecording ? .red : .primary)
+                Spacer()
+                Button {
+                    store.emergencyResetRecording()
+                } label: {
+                    Label("急救复位", systemImage: "bolt.shield")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("强制终止当前或苹果原生卡死的全部录屏进程并复位状态")
+            }
+
+            if store.recorder.isRecording || store.recorder.isStopping {
+                VStack(spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.recorder.mode == "region" ? "正在选区录屏" : "正在全屏录屏")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.red)
+                            Text(store.recorder.with_mic ? "已同步收录麦克风" : "仅录制屏幕画面")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))
+                            .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundColor(.red)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.stopRecording()
+                        } label: {
+                            HStack {
+                                Image(systemName: "stop.fill")
+                                Text(store.recorder.isStopping ? "正在保存视频…" : "停止并保存录屏")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .disabled(store.isBusy || store.recorder.isStopping)
+                    }
+                }
+            } else {
+                if let err = store.recorder.last_error, !err.isEmpty {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(.orange)
+                            .font(.system(size: 12))
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("权限") {
+                            SystemHardware.openScreenCapturePrivacySettings()
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.link)
+                    }
+                    .padding(7)
+                    .background(Color.orange.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                HStack(spacing: 8) {
+                    actionBigButton(
+                        title: "全屏录屏",
+                        subtitle: hotKeys.label(for: .toggleRecordFullscreen) + " 开/停录",
+                        icon: "rectangle.inset.filled.and.person.filled",
+                        tint: .red
+                    ) {
+                        store.startFullscreenRecording(dismissPanel: dismissPanel)
+                    }
+
+                    actionBigButton(
+                        title: "选区录屏",
+                        subtitle: hotKeys.label(for: .toggleRecordRegion) + " 框选录",
+                        icon: "rectangle.dashed.and.paperclip",
+                        tint: .pink
+                    ) {
+                        store.startRegionRecording(dismissPanel: dismissPanel)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    toggleChip(
+                        title: "录制麦克风",
+                        icon: store.config.record_microphone ? "mic.fill" : "mic.slash",
+                        active: store.config.record_microphone
+                    ) {
+                        store.updateConfig { $0.record_microphone.toggle() }
+                    }
+
+                    toggleChip(
+                        title: "显示点击",
+                        icon: "cursorarrow.click.2",
+                        active: store.config.show_clicks_in_recording
+                    ) {
+                        store.updateConfig { $0.show_clicks_in_recording.toggle() }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        SystemHardware.openFolder(path: store.config.recording_dir)
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开录屏保存文件夹")
+                }
+            }
+        }
+        .panelCard(highlight: store.recorder.isRecording ? .red : nil)
+    }
+
+    // MARK: - 卡片 2：极速截屏
+
+    private var screenshotCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("极速截屏", systemImage: "camera.viewfinder")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Text("零动画 · 秒存秒贴")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Button {
+                    SystemHardware.openFolder(path: store.config.screenshot_dir)
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("打开截屏保存文件夹")
+            }
+
+            HStack(spacing: 8) {
+                compactActionButton(title: "选区截屏", shortcut: hotKeys.label(for: .screenshotRegion), icon: "viewfinder") {
+                    store.takeScreenshot(mode: 0, dismissPanel: dismissPanel)
+                }
+                compactActionButton(title: "全屏截屏", shortcut: hotKeys.label(for: .screenshotFullscreen), icon: "macwindow") {
+                    store.takeScreenshot(mode: 1, dismissPanel: dismissPanel)
+                }
+                compactActionButton(title: "窗口截屏", shortcut: nil, icon: "macwindow.on.rectangle") {
+                    store.takeScreenshot(mode: 2, dismissPanel: dismissPanel)
+                }
+            }
+        }
+        .panelCard()
+    }
+
+    // MARK: - 卡片 3：声音与屏幕
+
+    private var audioAndDisplayCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 声音输出设备
+            HStack(spacing: 8) {
+                Label("声音", systemImage: store.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 58, alignment: .leading)
+
+                if !store.outputDevices.isEmpty {
+                    Picker("", selection: Binding(
+                        get: { store.selectedOutputDeviceID },
+                        set: { store.selectOutputDevice($0) }
+                    )) {
+                        ForEach(store.outputDevices) { dev in
+                            Text(dev.name).tag(dev.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                } else {
+                    Text("默认音频设备")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+            }
+
+            // 音量滑块 + 静音 + 麦克风静音
+            HStack(spacing: 8) {
+                Button {
+                    store.toggleOutputMute()
+                } label: {
+                    Image(systemName: store.outputMuted || store.outputVolume < 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(store.outputMuted ? .red : .primary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(0.07))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(store.outputMuted ? "取消静音" : "一键静音")
+
+                Slider(
+                    value: Binding(
+                        get: { Double(store.outputVolume) },
+                        set: { store.setVolume(Float($0)) }
+                    ),
+                    in: 0...1
+                )
+                .controlSize(.small)
+
+                Button {
+                    store.toggleInputMute()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: store.inputMuted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 11))
+                        Text(store.inputMuted ? "已闭麦" : "麦开")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundColor(store.inputMuted ? .white : .primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(store.inputMuted ? Color.red : Color.primary.opacity(0.08))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("全局系统麦克风一键静音切换")
+            }
+
+            // 屏幕亮度
+            HStack(spacing: 8) {
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 12))
+                    .foregroundColor(.orange)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Circle())
+
+                if let bright = store.brightness {
+                    Slider(
+                        value: Binding(
+                            get: { Double(bright) },
+                            set: { store.setBrightness(Float($0)) }
+                        ),
+                        in: 0.05...1.0
+                    )
+                    .controlSize(.small)
+                    Text("\(Int(round(bright * 100)))%")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                } else {
+                    Text("当前外接显示器不支持软件调节亮度")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+            }
+        }
+        .panelCard()
+    }
+
+    // MARK: - 卡片 4：高频快捷开关
+
+    private var quickTilesGrid: some View {
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        return LazyVGrid(columns: columns, spacing: 8) {
+            quickTile(
+                title: "无线网络",
+                subtitle: store.wifi.powered_on ? (store.wifi.network_name ?? "已开启") : "已关闭",
+                icon: store.wifi.powered_on ? "wifi" : "wifi.slash",
+                active: store.wifi.powered_on,
+                accent: .blue
+            ) {
+                store.toggleWifi()
+            }
+
+            quickTile(
+                title: "蓝牙",
+                subtitle: store.bluetooth.available ? (store.bluetooth.poweredOn ? "已开启" : "已关闭") : "打开设置",
+                icon: "dot.radiowaves.left.and.right",
+                active: store.bluetooth.poweredOn,
+                accent: .indigo
+            ) {
+                store.toggleBluetooth()
+            }
+
+            quickTile(
+                title: "防息屏休眠",
+                subtitle: store.keepAwake ? "常亮防锁屏中" : "跟随系统",
+                icon: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer",
+                active: store.keepAwake,
+                accent: .orange
+            ) {
+                store.toggleKeepAwake()
+            }
+
+            quickTile(
+                title: store.darkMode ? "深色外观" : "浅色外观",
+                subtitle: "点击立即切换",
+                icon: store.darkMode ? "moon.stars.fill" : "sun.max.fill",
+                active: store.darkMode,
+                accent: .purple
+            ) {
+                store.toggleDarkMode()
+            }
+        }
+    }
+
+    // MARK: - 卡片 5：最近截屏与录屏
+
+    private var recentHistoryCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("最近文件", systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if !store.history.isEmpty {
+                    Button("清空") {
+                        store.clearHistory()
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.plain)
+                    .foregroundColor(.secondary)
+                }
+            }
+
+            if store.history.isEmpty {
+                Text("暂无记录，拍张截屏或录段屏马上出现在这里")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(store.history.prefix(4)) { item in
+                    HStack(spacing: 8) {
+                        Image(systemName: item.kind == "recording" ? "film" : "photo")
+                            .font(.system(size: 12))
+                            .foregroundColor(item.kind == "recording" ? .red : .accentColor)
+                            .frame(width: 20)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.fileName)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(historyMetaText(item))
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if item.kind == "screenshot" {
+                            Button {
+                                store.copyHistoryImage(item)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .help("复制图片到剪贴板")
+                        }
+
+                        Button {
+                            SystemHardware.openFile(path: item.path)
+                        } label: {
+                            Image(systemName: "eye")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开预览")
+
+                        Button {
+                            SystemHardware.revealInFinder(path: item.path)
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .help("在访达中定位")
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+        }
+        .panelCard()
+    }
+
+    // MARK: - 设置页
+
+    private var settingsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("全局快捷键（点击即可改键）")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Button("恢复默认") {
+                        hotKeys.resetDefaults()
+                    }
+                    .controlSize(.mini)
+                }
+
+                if let msg = hotKeys.feedbackMessage {
+                    Text(msg)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                ForEach(HotKeyAction.allCases) { action in
+                    let isRecording = hotKeys.recordingAction == action
+                    let err = hotKeys.errors[action]
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isRecording ? Color.orange : (err == nil ? Color.green : Color.red))
+                            .frame(width: 6, height: 6)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(action.title)
+                                .font(.system(size: 11.5))
+                            if let err {
+                                Text(err)
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(.red)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            if isRecording {
+                                hotKeys.cancelRecording()
+                            } else {
+                                hotKeys.beginRecording(for: action)
+                            }
+                        } label: {
+                            Text(isRecording ? "请按键…" : hotKeys.label(for: action))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundColor(isRecording ? .white : .primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(isRecording ? Color.accentColor : Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Button("打开系统键盘快捷键设置（如需接管 ⌘⇧3/4/5）") {
+                    hotKeys.openKeyboardShortcutsSettings()
+                }
+                .font(.system(size: 10.5))
+                .buttonStyle(.link)
+            }
+            .panelCard()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("保存目录")
+                    .font(.system(size: 12, weight: .semibold))
+
+                directoryRow(title: "截屏目录", path: store.config.screenshot_dir) { newPath in
+                    store.updateConfig { $0.screenshot_dir = newPath }
+                }
+
+                directoryRow(title: "录屏目录", path: store.config.recording_dir) { newPath in
+                    store.updateConfig { $0.recording_dir = newPath }
+                }
+            }
+            .panelCard()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("行为偏好")
+                    .font(.system(size: 12, weight: .semibold))
+
+                Toggle("极速截屏后自动写入剪贴板", isOn: Binding(
+                    get: { store.config.auto_copy_screenshot },
+                    set: { val in store.updateConfig { $0.auto_copy_screenshot = val } }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("默认同时录制麦克风声音", isOn: Binding(
+                    get: { store.config.record_microphone },
+                    set: { val in store.updateConfig { $0.record_microphone = val } }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("录屏时显示鼠标点击圆圈", isOn: Binding(
+                    get: { store.config.show_clicks_in_recording },
+                    set: { val in store.updateConfig { $0.show_clicks_in_recording = val } }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("开机登录后自动启动控台", isOn: Binding(
+                    get: { store.launchAtLogin },
+                    set: { val in store.setLaunchAtLogin(val) }
+                ))
+                .font(.system(size: 12))
+            }
+            .panelCard()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("系统权限与排错")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("首次截屏或录屏如被系统拦截，请在“录屏与系统录音”权限页中勾选本应用。")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Button("打开录屏权限设置") {
+                        SystemHardware.openScreenCapturePrivacySettings()
+                    }
+                    .controlSize(.small)
+
+                    Button("强制清理卡死录屏") {
+                        store.emergencyResetRecording()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .panelCard()
+        }
+    }
+
+    // MARK: - 通用子组件
+
+    private func directoryRow(title: String, path: String, onChoose: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                Spacer()
+                Button("更改") {
+                    if let selected = SystemHardware.chooseDirectory(initialPath: path) {
+                        onChoose(selected)
+                    }
+                }
+                .controlSize(.mini)
+                Button("打开") {
+                    SystemHardware.openFolder(path: path)
+                }
+                .controlSize(.mini)
+            }
+            Text(path)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private func actionBigButton(title: String, subtitle: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(tint)
+                    .frame(width: 28, height: 28)
+                    .background(tint.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isBusy)
+    }
+
+    private func compactActionButton(title: String, shortcut: String?, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(.accentColor)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.primary)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("点选窗口")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary.opacity(0.75))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.055))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isBusy)
+    }
+
+    private func toggleChip(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundColor(active ? .white : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(active ? Color.accentColor : Color.primary.opacity(0.07))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickTile(title: String, subtitle: String, icon: String, active: Bool, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(active ? .white : .primary)
+                    .frame(width: 28, height: 28)
+                    .background(active ? accent : Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .background(active ? accent.opacity(0.12) : Color.primary.opacity(0.045))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11)
+                    .stroke(active ? accent.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func historyMetaText(_ item: HistoryItem) -> String {
+        let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(item.size_bytes), countStyle: .file)
+        if let dur = item.duration_secs {
+            return "时长 \(ControlCenterStore.formatDuration(dur)) · \(sizeStr)"
+        }
+        return sizeStr
+    }
+}
+
+private struct PanelCardModifier: ViewModifier {
+    var highlight: Color? = nil
+
+    func body(content: Content) -> some View {
+        content
+            .padding(10)
+            .background(
+                (highlight?.opacity(0.08)) ?? Color.primary.opacity(0.045)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(highlight?.opacity(0.38) ?? Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private extension View {
+    func panelCard(highlight: Color? = nil) -> some View {
+        modifier(PanelCardModifier(highlight: highlight))
+    }
+}
+
+private struct VisualEffectBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}

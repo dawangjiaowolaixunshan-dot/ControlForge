@@ -1,0 +1,20 @@
+# Rust & Swift build outputs
+/target/
+*.a
+*.o
+*.dSYM/
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local secrets & user data
+.env
+.env.*
+*.log
+*.mov
+*.mp4
+*.png
+*.jpg

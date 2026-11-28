@@ -1,0 +1,339 @@
+mod config;
+mod json;
+mod recorder;
+mod screenshot;
+mod system;
+
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::sync::{Mutex, OnceLock};
+
+use crate::config::{CaptureRecord, StateStore};
+use crate::json::{json_opt_str, json_str};
+use crate::recorder::{CaptureRect, RecorderEngine};
+use crate::screenshot::{capture_screenshot, ScreenshotMode};
+use crate::system::{
+    detect_wifi_device, err_json, get_dark_mode, get_wifi_status, now_epoch_secs, ok_json,
+    set_dark_mode, set_wifi_enabled, KeepAwakeManager,
+};
+
+struct Runtime {
+    store: Mutex<StateStore>,
+    recorder: RecorderEngine,
+    keep_awake: KeepAwakeManager,
+    wifi_device: Option<String>,
+}
+
+impl Runtime {
+    fn new() -> Self {
+        Self {
+            store: Mutex::new(StateStore::load_default()),
+            recorder: RecorderEngine::new(),
+            keep_awake: KeepAwakeManager::new(),
+            wifi_device: detect_wifi_device(),
+        }
+    }
+}
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+fn runtime() -> &'static Runtime {
+    RUNTIME.get_or_init(Runtime::new)
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    let clean = s.replace('\0', " ");
+    CString::new(clean)
+        .unwrap_or_else(|_| CString::new("{\"ok\":false,\"message\":\"字符串编码异常\"}").unwrap())
+        .into_raw()
+}
+
+#[no_mangle]
+pub extern "C" fn cf_init() {
+    let _ = runtime();
+}
+
+#[no_mangle]
+pub extern "C" fn cf_shutdown() {
+    if let Some(rt) = RUNTIME.get() {
+        rt.recorder.shutdown();
+        rt.keep_awake.shutdown();
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_string_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        unsafe {
+            let _ = CString::from_raw(ptr);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_get_snapshot() -> *mut c_char {
+    let rt = runtime();
+    let rec = rt.recorder.snapshot(true);
+    let keep_awake = rt.keep_awake.is_active();
+    let wifi = get_wifi_status(rt.wifi_device.as_deref());
+    let dark_mode = get_dark_mode();
+    let (config_json, history_json) = {
+        let store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+        (store.config.to_json(), store.history_to_json())
+    };
+
+    let payload = format!(
+        "{{\"ok\":true,\"recorder\":{},\"keep_awake\":{},\"wifi\":{},\"dark_mode\":{},\"config\":{},\"history\":{}}}",
+        rec.to_json(),
+        keep_awake,
+        wifi.to_json(),
+        dark_mode,
+        config_json,
+        history_json,
+    );
+    into_c_string(payload)
+}
+
+#[no_mangle]
+pub extern "C" fn cf_get_light_snapshot() -> *mut c_char {
+    let rt = runtime();
+    let rec = rt.recorder.snapshot(false);
+    let keep_awake = rt.keep_awake.is_active();
+    let (config_json, history_json) = {
+        let store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+        (store.config.to_json(), store.history_to_json())
+    };
+    let payload = format!(
+        "{{\"ok\":true,\"recorder\":{},\"keep_awake\":{},\"config\":{},\"history\":{}}}",
+        rec.to_json(),
+        keep_awake,
+        config_json,
+        history_json,
+    );
+    into_c_string(payload)
+}
+
+#[no_mangle]
+pub extern "C" fn cf_start_recording_fullscreen(with_mic: bool, show_clicks: bool) -> *mut c_char {
+    let rt = runtime();
+    let dir = {
+        let store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.config.recording_dir.clone()
+    };
+    match rt.recorder.start_fullscreen(&dir, with_mic, show_clicks) {
+        Ok(snap) => into_c_string(ok_json(
+            "全屏录屏已开始",
+            &format!("\"recorder\":{}", snap.to_json()),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_start_recording_region(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    with_mic: bool,
+    show_clicks: bool,
+) -> *mut c_char {
+    let rt = runtime();
+    let dir = {
+        let store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.config.recording_dir.clone()
+    };
+    let rect = CaptureRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    match rt.recorder.start_region(rect, &dir, with_mic, show_clicks) {
+        Ok(snap) => into_c_string(ok_json(
+            "选区录屏已开始",
+            &format!("\"recorder\":{}", snap.to_json()),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_stop_recording() -> *mut c_char {
+    let rt = runtime();
+    match rt.recorder.stop() {
+        Ok(outcome) => {
+            if let Some(ref path) = outcome.path {
+                let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+                let epoch = now_epoch_secs();
+                store.push_record(CaptureRecord {
+                    id: format!("rec-{epoch}"),
+                    kind: "recording".to_string(),
+                    mode: outcome.mode.clone(),
+                    path: path.clone(),
+                    created_at_epoch: epoch,
+                    size_bytes: outcome.size_bytes,
+                    duration_secs: Some(outcome.duration_secs),
+                });
+            }
+            let msg = if outcome.forced_kill {
+                "录屏超时已强制终止并复位"
+            } else if outcome.path.is_some() {
+                "录屏已停止并保存"
+            } else {
+                "录屏已停止（未检测到有效文件）"
+            };
+            let extra = format!(
+                "\"path\":{},\"size_bytes\":{},\"duration_secs\":{},\"forced_kill\":{}",
+                json_opt_str(outcome.path.as_deref()),
+                outcome.size_bytes,
+                outcome.duration_secs,
+                outcome.forced_kill
+            );
+            into_c_string(ok_json(msg, &extra))
+        }
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_emergency_reset_recording() -> *mut c_char {
+    let rt = runtime();
+    let (killed_own, killed_ext) = rt.recorder.emergency_reset(true);
+    let msg = match (killed_own, killed_ext) {
+        (true, n) if n > 0 => format!("已强制终止本控台录屏并清理 {n} 个系统残留录屏进程，全部已复位"),
+        (true, 0) => "已强制终止本控台录屏并复位状态".to_string(),
+        (false, n) if n > 0 => format!("已强制清理 {n} 个苹果系统卡死录屏进程，状态已复位"),
+        _ => "当前没有卡死的录屏进程，状态已确认处于空闲".to_string(),
+    };
+    let extra = format!(
+        "\"killed_own\":{},\"killed_external\":{}",
+        killed_own, killed_ext
+    );
+    into_c_string(ok_json(&msg, &extra))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
+    let rt = runtime();
+    let parsed_mode = match ScreenshotMode::from_code(mode) {
+        Ok(m) => m,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let (dir, auto_copy) = {
+        let store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            store.config.screenshot_dir.clone(),
+            store.config.auto_copy_screenshot,
+        )
+    };
+
+    match capture_screenshot(parsed_mode, &dir) {
+        Ok(outcome) => {
+            if outcome.cancelled {
+                let extra = format!(
+                    "\"cancelled\":true,\"path\":null,\"auto_copy\":{}",
+                    auto_copy
+                );
+                return into_c_string(ok_json("已取消截屏", &extra));
+            }
+            if let Some(ref path) = outcome.path {
+                let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+                let epoch = now_epoch_secs();
+                store.push_record(CaptureRecord {
+                    id: format!("shot-{epoch}"),
+                    kind: "screenshot".to_string(),
+                    mode: outcome.mode.clone(),
+                    path: path.clone(),
+                    created_at_epoch: epoch,
+                    size_bytes: outcome.size_bytes,
+                    duration_secs: None,
+                });
+            }
+            let extra = format!(
+                "\"cancelled\":false,\"path\":{},\"size_bytes\":{},\"auto_copy\":{},\"mode\":{}",
+                json_opt_str(outcome.path.as_deref()),
+                outcome.size_bytes,
+                auto_copy,
+                json_str(&outcome.mode),
+            );
+            into_c_string(ok_json("极速截屏已完成", &extra))
+        }
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_set_keep_awake(enabled: bool) -> *mut c_char {
+    let rt = runtime();
+    match rt.keep_awake.set_enabled(enabled) {
+        Ok(active) => into_c_string(ok_json(
+            if active { "已开启防息屏休眠" } else { "已关闭防息屏休眠" },
+            &format!("\"keep_awake\":{active}"),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_set_wifi_enabled(enabled: bool) -> *mut c_char {
+    let rt = runtime();
+    match set_wifi_enabled(rt.wifi_device.as_deref(), enabled) {
+        Ok(status) => into_c_string(ok_json(
+            if status.powered_on {
+                "无线网络已开启"
+            } else {
+                "无线网络已关闭"
+            },
+            &format!("\"wifi\":{}", status.to_json()),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_set_dark_mode(enabled: bool) -> *mut c_char {
+    match set_dark_mode(enabled) {
+        Ok(is_dark) => into_c_string(ok_json(
+            if is_dark { "已切换为深色外观" } else { "已切换为浅色外观" },
+            &format!("\"dark_mode\":{is_dark}"),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_update_config(config_json: *const c_char) -> *mut c_char {
+    if config_json.is_null() {
+        return into_c_string(err_json("配置参数为空"));
+    }
+    let raw = unsafe {
+        match CStr::from_ptr(config_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return into_c_string(err_json("配置参数不是有效 UTF-8")),
+        }
+    };
+    let rt = runtime();
+    let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(err) = store.config.apply_json_patch(raw) {
+        return into_c_string(err_json(&err));
+    }
+    if let Err(err) = store.save() {
+        return into_c_string(err_json(&err));
+    }
+    into_c_string(ok_json(
+        "配置已保存",
+        &format!("\"config\":{}", store.config.to_json()),
+    ))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_clear_history() -> *mut c_char {
+    let rt = runtime();
+    let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+    store.clear_history();
+    into_c_string(ok_json("最近记录已清空", ""))
+}

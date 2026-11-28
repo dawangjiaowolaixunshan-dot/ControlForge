@@ -1,0 +1,81 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+
+SWIFT_TARGET="$(uname -m)-apple-macosx14.0"
+APP="${CONTROLFORGE_APP_DIR:-$PWD/target/控台.app}"
+
+echo "[1/5] 编译 Rust 核心静态库..."
+cargo build --release
+
+echo "[2/5] 生成独立应用图标..."
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+ICON_WORK="$(mktemp -d "${TMPDIR:-/tmp}/controlforge-icon.XXXXXXXX")"
+ICONSET="$ICON_WORK/AppIcon.iconset"
+mkdir -p "$ICONSET"
+swift scripts/make-icon.swift "$ICON_WORK/icon_1024.png"
+for size in 16 32 128 256 512; do
+    /usr/bin/sips --resampleHeightWidth "$size" "$size" "$ICON_WORK/icon_1024.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    pixels=$((size * 2))
+    /usr/bin/sips --resampleHeightWidth "$pixels" "$pixels" "$ICON_WORK/icon_1024.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns -o "$APP/Contents/Resources/AppIcon.icns" "$ICONSET"
+rm -rf "$ICON_WORK"
+
+echo "[3/5] 编译并链接原生 Swift 控制中心..."
+xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
+    -target "$SWIFT_TARGET" \
+    -module-cache-path "$PWD/target/SwiftModuleCache" \
+    -parse-as-library \
+    -import-objc-header include/controlforge_core.h \
+    target/release/libcontrolforge_core.a \
+    -Xlinker -dead_strip \
+    -framework AppKit \
+    -framework SwiftUI \
+    -framework Carbon \
+    -framework ServiceManagement \
+    -framework CoreAudio \
+    -framework AudioToolbox \
+    -framework CoreGraphics \
+    app/SystemHardware.swift \
+    app/RegionSelector.swift \
+    app/FloatingSupport.swift \
+    app/RustBridge.swift \
+    app/ControlPanelView.swift \
+    app/ControlForgeApp.swift \
+    -o "$APP/Contents/MacOS/ControlForge"
+
+echo "[4/5] 写入 Info.plist..."
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>CFBundleExecutable</key><string>ControlForge</string>
+ <key>CFBundleIdentifier</key><string>local.controlforge.app</string>
+ <key>CFBundleName</key><string>控台</string>
+ <key>CFBundleDisplayName</key><string>控台</string>
+ <key>CFBundleIconFile</key><string>AppIcon</string>
+ <key>CFBundlePackageType</key><string>APPL</string>
+ <key>CFBundleShortVersionString</key><string>0.2.0</string>
+ <key>CFBundleVersion</key><string>2</string>
+ <key>LSMinimumSystemVersion</key><string>14.0</string>
+ <key>LSUIElement</key><true/>
+ <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+ <key>CFBundleLocalizations</key><array><string>zh_CN</string><string>en</string></array>
+ <key>NSScreenCaptureUsageDescription</key><string>控台需要屏幕录制权限以提供防卡死录屏与零动画极速截屏功能。</string>
+ <key>NSMicrophoneUsageDescription</key><string>控台仅在开启同步录麦或调整输入静音时访问麦克风。</string>
+ <key>NSBluetoothAlwaysUsageDescription</key><string>控台需要访问蓝牙状态以提供快捷蓝牙开关。</string>
+ <key>NSAppleEventsUsageDescription</key><string>控台需要自动化权限以一键切换系统深色与浅色外观。</string>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+
+echo "[5/5] 执行本地签名..."
+codesign --force --deep --sign - --identifier local.controlforge.app "$APP" >/dev/null 2>&1
+
+echo "构建完成: $APP"
