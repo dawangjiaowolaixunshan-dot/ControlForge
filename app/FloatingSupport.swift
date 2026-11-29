@@ -6,6 +6,8 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
     case togglePanel
     case screenshotRegion
     case screenshotFullscreen
+    case ocrRegion
+    case voiceAnnotateRegion
     case toggleRecordFullscreen
     case toggleRecordRegion
     case emergencyReset
@@ -17,6 +19,8 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
         case .togglePanel: return "呼出 / 收起控台"
         case .screenshotRegion: return "极速选区截屏"
         case .screenshotFullscreen: return "极速全屏截屏"
+        case .ocrRegion: return "框选秒识字（离线 OCR）"
+        case .voiceAnnotateRegion: return "口播批注截屏"
         case .toggleRecordFullscreen: return "全屏录屏 / 停录"
         case .toggleRecordRegion: return "选区录屏 / 停录"
         case .emergencyReset: return "急救复位录屏"
@@ -31,6 +35,8 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
         case .toggleRecordFullscreen: return 4
         case .toggleRecordRegion: return 5
         case .emergencyReset: return 6
+        case .ocrRegion: return 7
+        case .voiceAnnotateRegion: return 8
         }
     }
 
@@ -43,6 +49,10 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
             return HotKeyBinding(code: UInt32(kVK_ANSI_4), modifiers: optShift, key: "4")
         case .screenshotFullscreen:
             return HotKeyBinding(code: UInt32(kVK_ANSI_3), modifiers: optShift, key: "3")
+        case .ocrRegion:
+            return HotKeyBinding(code: UInt32(kVK_ANSI_O), modifiers: optShift, key: "O")
+        case .voiceAnnotateRegion:
+            return HotKeyBinding(code: UInt32(kVK_ANSI_V), modifiers: optShift, key: "V")
         case .toggleRecordFullscreen:
             return HotKeyBinding(code: UInt32(kVK_ANSI_5), modifiers: optShift, key: "5")
         case .toggleRecordRegion:
@@ -341,7 +351,7 @@ final class HotKeyCenter: ObservableObject {
         }
         saveBindings()
         registerAll()
-        feedbackMessage = "已恢复默认 6 组快捷键"
+        feedbackMessage = "已恢复默认 8 组快捷键"
     }
 
     func openKeyboardShortcutsSettings() {

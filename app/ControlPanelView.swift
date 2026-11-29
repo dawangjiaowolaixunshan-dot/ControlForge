@@ -40,6 +40,7 @@ struct ControlPanelView: View {
                         screenshotCard
                         audioAndDisplayCard
                         quickTilesGrid
+                        videoBasketCard
                         recentHistoryCard
                     }
                     .padding(.bottom, 4)
@@ -402,6 +403,26 @@ struct ControlPanelView: View {
                     store.takeScreenshot(mode: 2, dismissPanel: dismissPanel)
                 }
             }
+
+            HStack(spacing: 8) {
+                actionBigButton(
+                    title: "口播批注",
+                    subtitle: hotKeys.label(for: .voiceAnnotateRegion) + " 说话出图",
+                    icon: "mic.badge.plus",
+                    tint: .purple
+                ) {
+                    store.takeVoiceAnnotatedScreenshot(dismissPanel: dismissPanel)
+                }
+
+                actionBigButton(
+                    title: "框选识字",
+                    subtitle: hotKeys.label(for: .ocrRegion) + " 离线 OCR",
+                    icon: "text.viewfinder",
+                    tint: .teal
+                ) {
+                    store.takeOCRScreenshot(dismissPanel: dismissPanel)
+                }
+            }
         }
         .panelCard()
     }
@@ -559,7 +580,130 @@ struct ControlPanelView: View {
         }
     }
 
-    // MARK: - 卡片 5：最近截屏与录屏
+    // MARK: - 卡片 5：AI 视频素材篮（零后台交接桥）
+
+    private var videoBasketCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label("AI 视频素材篮", systemImage: "film.stack")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(store.videoBasket.isEmpty ? .primary : .purple)
+                if !store.videoBasket.isEmpty {
+                    Text("\(store.videoBasket.count)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.purple)
+                        .clipShape(Capsule())
+                }
+                Spacer()
+                if !store.videoBasket.isEmpty {
+                    Button("清空") {
+                        store.clearBasket()
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.plain)
+                    .foregroundColor(.secondary)
+                }
+            }
+
+            if store.videoBasket.isEmpty {
+                Text("在下方「最近文件」点胶片图标加入截图或录屏，一键整理并交给反重力 / Gemini 制作短视频")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(Array(store.videoBasket.enumerated()), id: \.element.id) { idx, item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("\(idx + 1).")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundColor(.purple)
+                                .frame(width: 16, alignment: .leading)
+                            Text(item.fileName)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            if idx > 0 {
+                                Button {
+                                    store.moveBasketItem(id: item.id, offset: -1)
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 10))
+                                }
+                                .buttonStyle(.plain)
+                                .help("上移镜头顺序")
+                            }
+                            if idx < store.videoBasket.count - 1 {
+                                Button {
+                                    store.moveBasketItem(id: item.id, offset: 1)
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 10))
+                                }
+                                .buttonStyle(.plain)
+                                .help("下移镜头顺序")
+                            }
+                            Button {
+                                store.removeBasketItem(id: item.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("移出素材篮")
+                        }
+
+                        TextField(
+                            "可选：写一句镜头解说或画面说明…",
+                            text: Binding(
+                                get: { item.note },
+                                set: { store.updateBasketNote(id: item.id, note: $0) }
+                            )
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.mini)
+                        .font(.system(size: 10.5))
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                HStack(spacing: 6) {
+                    Button {
+                        store.exportVideoBasket(openFolder: false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11))
+                            Text("打包并复制给反重力 / Gemini 做视频")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .controlSize(.small)
+
+                    Button {
+                        store.exportVideoBasket(openFolder: true)
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("打包复制并打开素材包文件夹")
+                }
+            }
+        }
+        .panelCard(highlight: store.videoBasket.isEmpty ? nil : .purple)
+    }
+
+    // MARK: - 卡片 6：最近截屏与录屏
 
     private var recentHistoryCard: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -567,6 +711,14 @@ struct ControlPanelView: View {
                 Label("最近文件", systemImage: "clock.arrow.circlepath")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
+                if store.pinnedCount > 0 {
+                    Button("关贴图(\(store.pinnedCount))") {
+                        store.closeAllPins()
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundColor(.orange)
+                }
                 if !store.history.isEmpty {
                     Button("清空") {
                         store.clearHistory()
@@ -583,12 +735,13 @@ struct ControlPanelView: View {
                     .foregroundColor(.secondary)
                     .padding(.vertical, 4)
             } else {
-                ForEach(store.history.prefix(4)) { item in
-                    HStack(spacing: 8) {
-                        Image(systemName: item.kind == "recording" ? "film" : "photo")
+                ForEach(store.history.prefix(5)) { item in
+                    let inBasket = store.isInBasket(path: item.path)
+                    HStack(spacing: 7) {
+                        Image(systemName: item.kind == "recording" ? "film" : (item.mode == "voice_annotated" ? "mic.circle" : "photo"))
                             .font(.system(size: 12))
-                            .foregroundColor(item.kind == "recording" ? .red : .accentColor)
-                            .frame(width: 20)
+                            .foregroundColor(item.kind == "recording" ? .red : (item.mode == "voice_annotated" ? .purple : .accentColor))
+                            .frame(width: 18)
 
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.fileName)
@@ -604,6 +757,24 @@ struct ControlPanelView: View {
 
                         if item.kind == "screenshot" {
                             Button {
+                                store.pinImage(path: item.path)
+                            } label: {
+                                Image(systemName: "pin")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .help("钉在屏幕上悬浮对照（滚轮缩放，双击关闭）")
+
+                            Button {
+                                store.annotateExistingImage(path: item.path, dismissPanel: dismissPanel)
+                            } label: {
+                                Image(systemName: "mic")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .help("为这张截图追加口播批注或大片美化")
+
+                            Button {
                                 store.copyHistoryImage(item)
                             } label: {
                                 Image(systemName: "doc.on.doc")
@@ -612,6 +783,16 @@ struct ControlPanelView: View {
                             .buttonStyle(.plain)
                             .help("复制图片到剪贴板")
                         }
+
+                        Button {
+                            store.toggleBasketItem(from: item)
+                        } label: {
+                            Image(systemName: inBasket ? "film.stack.fill" : "film.stack")
+                                .font(.system(size: 11))
+                                .foregroundColor(inBasket ? .purple : .primary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(inBasket ? "已加入 AI 视频素材篮（点击移出）" : "加入 AI 视频素材篮")
 
                         Button {
                             SystemHardware.openFile(path: item.path)

@@ -267,6 +267,66 @@ pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn cf_take_temp_region_screenshot() -> *mut c_char {
+    let temp_dir = std::env::temp_dir().join("ControlForgeTemp");
+    let dir_str = temp_dir.to_string_lossy().to_string();
+    match capture_screenshot(ScreenshotMode::Region, &dir_str) {
+        Ok(outcome) => {
+            if outcome.cancelled {
+                return into_c_string(ok_json("已取消选区", "\"cancelled\":true,\"path\":null"));
+            }
+            let extra = format!(
+                "\"cancelled\":false,\"path\":{},\"size_bytes\":{}",
+                json_opt_str(outcome.path.as_deref()),
+                outcome.size_bytes,
+            );
+            into_c_string(ok_json("临时选区已捕获", &extra))
+        }
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_register_capture_record(
+    kind: *const c_char,
+    mode: *const c_char,
+    path: *const c_char,
+) -> *mut c_char {
+    if kind.is_null() || mode.is_null() || path.is_null() {
+        return into_c_string(err_json("记录参数为空"));
+    }
+    let (kind_str, mode_str, path_str) = unsafe {
+        let Ok(k) = CStr::from_ptr(kind).to_str() else {
+            return into_c_string(err_json("类型编码无效"));
+        };
+        let Ok(m) = CStr::from_ptr(mode).to_str() else {
+            return into_c_string(err_json("模式编码无效"));
+        };
+        let Ok(p) = CStr::from_ptr(path).to_str() else {
+            return into_c_string(err_json("路径编码无效"));
+        };
+        (k.to_string(), m.to_string(), p.to_string())
+    };
+    let size_bytes = std::fs::metadata(&path_str).map(|m| m.len()).unwrap_or(0);
+    let rt = runtime();
+    let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+    let epoch = now_epoch_secs();
+    store.push_record(CaptureRecord {
+        id: format!("ext-{epoch}"),
+        kind: kind_str,
+        mode: mode_str,
+        path: path_str.clone(),
+        created_at_epoch: epoch,
+        size_bytes,
+        duration_secs: None,
+    });
+    into_c_string(ok_json(
+        "已写入最近记录",
+        &format!("\"path\":{},\"size_bytes\":{}", json_str(&path_str), size_bytes),
+    ))
+}
+
+#[no_mangle]
 pub extern "C" fn cf_set_keep_awake(enabled: bool) -> *mut c_char {
     let rt = runtime();
     match rt.keep_awake.set_enabled(enabled) {

@@ -168,6 +168,10 @@ final class ControlCenterStore: ObservableObject {
     @Published var toast: ToastMessage? = nil
     @Published var transientStatusBarText: String? = nil
 
+    // v0.3.0 零后台代价扩展状态（贴图与 AI 视频素材篮）
+    @Published var videoBasket: [VideoBasketItem] = []
+    @Published var pinnedCount = 0
+
     var isBusy: Bool { isScreenshotRunning || isRecordingTransition }
 
     var onStatusBarNeedUpdate: (() -> Void)?
@@ -182,6 +186,8 @@ final class ControlCenterStore: ObservableObject {
 
     private let regionSelector = RegionSelectionController()
     private let recordingBorder = RecordingBorderOverlay()
+    private var pinManager: PinnedImageManager?
+    private var voiceAnnotator: VoiceAnnotatorController?
     private var pollTimer: Timer?
     private var toastClearWork: DispatchWorkItem?
     private var statusBadgeClearWork: DispatchWorkItem?
@@ -673,6 +679,272 @@ final class ControlCenterStore: ObservableObject {
             showToast("已重新复制到剪贴板", kind: .success, showFloatingHUD: true)
         } else {
             showToast("文件不存在或无法读取图片", kind: .error, showFloatingHUD: true)
+        }
+    }
+
+    // MARK: - v0.3.0 零后台代价扩展：离线秒识字 / 口播批注 / 悬浮贴图 / AI 视频素材篮
+
+    func takeOCRScreenshot(dismissPanel: @escaping () -> Void) {
+        DebugLogger.log("请求框选秒识字(OCR)")
+        guard !isScreenshotRunning else {
+            onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning)
+            return
+        }
+        guard ensureScreenCapturePermission(actionName: "框选秒识字") else {
+            return
+        }
+
+        dismissPanel()
+        isScreenshotRunning = true
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self else { return }
+            self.screenshotQueue.async {
+                let raw = self.callRustString { cf_take_temp_region_screenshot() }
+                DispatchQueue.main.async {
+                    self.isScreenshotRunning = false
+                    guard let raw, let data = raw.data(using: .utf8),
+                          let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
+                        self.showToast("选区识字捕获失败", kind: .error, showFloatingHUD: true)
+                        return
+                    }
+                    if !res.ok {
+                        self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
+                        return
+                    }
+                    if res.cancelled == true { return }
+                    guard let tempPath = res.path else { return }
+
+                    OfflineOCR.recognizeText(fromImageAt: tempPath) { [weak self] result in
+                        try? FileManager.default.removeItem(atPath: tempPath)
+                        guard let self else { return }
+                        switch result {
+                        case .success(let text):
+                            if text.isEmpty {
+                                self.showToast("选区内未识别到可提取文字", kind: .warning, showFloatingHUD: true)
+                            } else {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(text, forType: .string)
+                                let count = text.replacingOccurrences(of: "\n", with: "").count
+                                let preview = text.replacingOccurrences(of: "\n", with: " ").prefix(18)
+                                self.flashStatusBarBadge("✓ 已识字")
+                                self.showToast("已离线提取 \(count) 字并复制：\(preview)…", kind: .success, duration: 3.4, showFloatingHUD: true)
+                                DebugLogger.log("OCR 成功提取 \(count) 字")
+                            }
+                        case .failure(let err):
+                            self.showToast("离线识字失败：\(err.localizedDescription)", kind: .error, showFloatingHUD: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func takeVoiceAnnotatedScreenshot(dismissPanel: @escaping () -> Void) {
+        DebugLogger.log("请求口播批注截屏")
+        guard !isScreenshotRunning else {
+            onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning)
+            return
+        }
+        guard ensureScreenCapturePermission(actionName: "口播批注截屏") else {
+            return
+        }
+
+        dismissPanel()
+        isScreenshotRunning = true
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self else { return }
+            self.screenshotQueue.async {
+                let raw = self.callRustString { cf_take_temp_region_screenshot() }
+                DispatchQueue.main.async {
+                    self.isScreenshotRunning = false
+                    guard let raw, let data = raw.data(using: .utf8),
+                          let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
+                        self.showToast("口播截屏捕获失败", kind: .error, showFloatingHUD: true)
+                        return
+                    }
+                    if !res.ok {
+                        self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
+                        return
+                    }
+                    if res.cancelled == true { return }
+                    guard let tempPath = res.path else { return }
+
+                    self.openVoiceAnnotator(imagePath: tempPath, deleteSourceAfterClose: true)
+                }
+            }
+        }
+    }
+
+    func annotateExistingImage(path: String, dismissPanel: @escaping () -> Void) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            showToast("原截图文件已不存在", kind: .error, showFloatingHUD: true)
+            return
+        }
+        dismissPanel()
+        openVoiceAnnotator(imagePath: path, deleteSourceAfterClose: false)
+    }
+
+    private func openVoiceAnnotator(imagePath: String, deleteSourceAfterClose: Bool) {
+        let saveDir = config.screenshot_dir.isEmpty
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path
+            : config.screenshot_dir
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.voiceAnnotator == nil {
+                self.voiceAnnotator = VoiceAnnotatorController()
+            }
+            self.voiceAnnotator?.open(
+                imagePath: imagePath,
+                saveDirectory: saveDir,
+                deleteSourceAfterClose: deleteSourceAfterClose
+            ) { [weak self] savedPath, note, shouldPin, addToBasket in
+                guard let self else { return }
+                self.registerExternalCapture(kind: "screenshot", mode: "voice_annotated", path: savedPath)
+                if shouldPin {
+                    self.pinImage(path: savedPath)
+                }
+                if addToBasket {
+                    self.addBasketItem(path: savedPath, kind: "annotated", note: note, durationSecs: nil)
+                }
+                self.flashStatusBarBadge("✓ 口播成图")
+                let tip = addToBasket
+                    ? "口播批注图已保存复制，并已加入 AI 素材篮 ✓"
+                    : (shouldPin ? "口播批注图已保存、复制并钉在屏幕上 ✓" : "口播批注图已保存并复制到剪贴板 ✓")
+                self.showToast(tip, kind: .success, duration: 3.4, showFloatingHUD: true)
+            }
+        }
+    }
+
+    private func registerExternalCapture(kind: String, mode: String, path: String) {
+        controlQueue.async { [weak self] in
+            guard let self else { return }
+            _ = kind.withCString { kPtr in
+                mode.withCString { mPtr in
+                    path.withCString { pPtr in
+                        self.callRustString { cf_register_capture_record(kPtr, mPtr, pPtr) }
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.refreshAll()
+            }
+        }
+    }
+
+    func pinImage(path: String) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.pinManager == nil {
+                self.pinManager = PinnedImageManager()
+            }
+            if self.pinManager?.pinImage(at: path) == true {
+                self.pinnedCount = self.pinManager?.activeCount ?? 0
+                self.showToast("已置顶钉屏（滚轮可缩放，双击关闭）", kind: .info, duration: 2.8, showFloatingHUD: true)
+            } else {
+                self.showToast("无法钉屏：图片文件不存在或无法读取", kind: .error, showFloatingHUD: true)
+            }
+        }
+    }
+
+    func closeAllPins() {
+        Task { @MainActor [weak self] in
+            self?.pinManager?.closeAll()
+            self?.pinnedCount = 0
+            self?.showToast("已关闭全部悬浮贴图", kind: .info)
+        }
+    }
+
+    func isInBasket(path: String) -> Bool {
+        videoBasket.contains(where: { $0.sourcePath == path })
+    }
+
+    func toggleBasketItem(from item: HistoryItem) {
+        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path }) {
+            videoBasket.remove(at: idx)
+            showToast("已从 AI 素材篮移除", kind: .info)
+        } else {
+            let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
+            addBasketItem(path: item.path, kind: kind, note: "", durationSecs: item.duration_secs)
+            showToast("已加入 AI 视频素材篮（共 \(videoBasket.count) 项）", kind: .success)
+        }
+    }
+
+    func addBasketItem(path: String, kind: String, note: String, durationSecs: UInt64?) {
+        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == path }) {
+            if !note.isEmpty {
+                videoBasket[idx].note = note
+            }
+            return
+        }
+        videoBasket.append(
+            VideoBasketItem(
+                id: UUID().uuidString,
+                sourcePath: path,
+                kind: kind,
+                note: note,
+                durationSecs: durationSecs
+            )
+        )
+    }
+
+    func removeBasketItem(id: String) {
+        videoBasket.removeAll(where: { $0.id == id })
+    }
+
+    func moveBasketItem(id: String, offset: Int) {
+        guard let idx = videoBasket.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + offset
+        guard target >= 0 && target < videoBasket.count else { return }
+        let elem = videoBasket.remove(at: idx)
+        videoBasket.insert(elem, at: target)
+    }
+
+    func updateBasketNote(id: String, note: String) {
+        if let idx = videoBasket.firstIndex(where: { $0.id == id }) {
+            videoBasket[idx].note = note
+        }
+    }
+
+    func clearBasket() {
+        videoBasket.removeAll()
+        showToast("已清空 AI 视频素材篮", kind: .info)
+    }
+
+    func exportVideoBasket(openFolder: Bool = false) {
+        let items = videoBasket
+        guard !items.isEmpty else {
+            showToast("素材篮还是空的，先点下方文件旁的「+素材」加入", kind: .warning)
+            return
+        }
+        let baseDir = config.recording_dir.isEmpty
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path
+            : config.recording_dir
+
+        controlQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let exported = try VideoBasketExporter.exportBundle(items: items, baseDir: baseDir)
+                DispatchQueue.main.async {
+                    self.flashStatusBarBadge("✓ 素材已复制")
+                    self.showToast(
+                        "已打包 \(exported.itemCount) 项素材并复制制片指令，直接粘贴给反重力或 Gemini 即可开剪 ✓",
+                        kind: .success,
+                        duration: 4.2,
+                        showFloatingHUD: true
+                    )
+                    if openFolder {
+                        SystemHardware.openFolder(path: exported.bundleDir)
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.showToast("导出素材包失败：\(error.localizedDescription)", kind: .error, showFloatingHUD: true)
+                }
+            }
         }
     }
 

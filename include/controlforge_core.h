@@ -30,6 +30,12 @@ char *cf_emergency_reset_recording(void);
 // 极速无动画截屏：mode 0=选区, 1=全屏, 2=窗口
 char *cf_take_screenshot(int32_t mode);
 
+// 无痕选区截屏到临时文件（供离线文字识别 OCR / 口播批注使用，不污染用户目录）
+char *cf_take_temp_region_screenshot(void);
+
+// 登记外部合成产物（如口播批注成品图）到最近历史记录
+char *cf_register_capture_record(const char *kind, const char *mode, const char *path);
+
 // 系统开关控制
 char *cf_set_keep_awake(bool enabled);
 char *cf_set_wifi_enabled(bool enabled);

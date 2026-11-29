@@ -102,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.takeScreenshot(mode: 0) { [weak self] in self?.closePanel(force: true) }
         case .screenshotFullscreen:
             store.takeScreenshot(mode: 1) { [weak self] in self?.closePanel(force: true) }
+        case .ocrRegion:
+            store.takeOCRScreenshot { [weak self] in self?.closePanel(force: true) }
+        case .voiceAnnotateRegion:
+            store.takeVoiceAnnotatedScreenshot { [weak self] in self?.closePanel(force: true) }
         case .toggleRecordFullscreen:
             if store.recorder.isRecording {
                 store.stopRecording()
@@ -227,6 +231,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             shotFull.target = self
             menu.addItem(shotFull)
 
+            let voiceShot = NSMenuItem(title: "口播批注截屏（\(hotKeys.label(for: .voiceAnnotateRegion))）", action: #selector(menuVoiceAnnotate), keyEquivalent: "")
+            voiceShot.target = self
+            menu.addItem(voiceShot)
+
+            let ocrShot = NSMenuItem(title: "框选秒识字（\(hotKeys.label(for: .ocrRegion))）", action: #selector(menuOCR), keyEquivalent: "")
+            ocrShot.target = self
+            menu.addItem(ocrShot)
+
             menu.addItem(.separator())
 
             let recFull = NSMenuItem(title: "开始全屏录屏（\(hotKeys.label(for: .toggleRecordFullscreen))）", action: #selector(menuRecFull), keyEquivalent: "")
@@ -252,6 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuStopRecording() { store.stopRecording() }
     @objc private func menuShotRegion() { store.takeScreenshot(mode: 0, dismissPanel: {}) }
     @objc private func menuShotFull() { store.takeScreenshot(mode: 1, dismissPanel: {}) }
+    @objc private func menuVoiceAnnotate() { store.takeVoiceAnnotatedScreenshot(dismissPanel: {}) }
+    @objc private func menuOCR() { store.takeOCRScreenshot(dismissPanel: {}) }
     @objc private func menuRecFull() { store.startFullscreenRecording(dismissPanel: {}) }
     @objc private func menuEmergencyReset() { store.emergencyResetRecording() }
     @objc private func menuQuit() { NSApp.terminate(nil) }

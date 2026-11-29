@@ -39,8 +39,14 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     -framework CoreAudio \
     -framework AudioToolbox \
     -framework CoreGraphics \
+    -framework Vision \
+    -framework Speech \
+    -framework AVFoundation \
     app/SystemHardware.swift \
     app/RegionSelector.swift \
+    app/OcrAndPin.swift \
+    app/VoiceAnnotator.swift \
+    app/VideoBasket.swift \
     app/FloatingSupport.swift \
     app/RustBridge.swift \
     app/ControlPanelView.swift \
@@ -59,14 +65,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
  <key>CFBundleDisplayName</key><string>控台</string>
  <key>CFBundleIconFile</key><string>AppIcon</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleShortVersionString</key><string>0.2.0</string>
- <key>CFBundleVersion</key><string>2</string>
+ <key>CFBundleShortVersionString</key><string>0.3.0</string>
+ <key>CFBundleVersion</key><string>3</string>
  <key>LSMinimumSystemVersion</key><string>14.0</string>
  <key>LSUIElement</key><true/>
  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
  <key>CFBundleLocalizations</key><array><string>zh_CN</string><string>en</string></array>
  <key>NSScreenCaptureUsageDescription</key><string>控台需要屏幕录制权限以提供防卡死录屏与零动画极速截屏功能。</string>
- <key>NSMicrophoneUsageDescription</key><string>控台仅在开启同步录麦或调整输入静音时访问麦克风。</string>
+ <key>NSMicrophoneUsageDescription</key><string>控台仅在开启同步录麦、点击口播批注或调整输入静音时访问麦克风。</string>
+ <key>NSSpeechRecognitionUsageDescription</key><string>控台仅在你主动点击口播批注时使用本地语音识别将口播内容转为图片字幕，平时不进行任何后台监听。</string>
  <key>NSBluetoothAlwaysUsageDescription</key><string>控台需要访问蓝牙状态以提供快捷蓝牙开关。</string>
  <key>NSAppleEventsUsageDescription</key><string>控台需要自动化权限以一键切换系统深色与浅色外观。</string>
 </dict>

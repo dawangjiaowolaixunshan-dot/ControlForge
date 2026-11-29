@@ -1,6 +1,6 @@
 [package]
 name = "controlforge_core"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "ControlForge macOS 独立菜单栏控制中心 Rust 核心引擎"
 
