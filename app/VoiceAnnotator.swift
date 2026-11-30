@@ -779,7 +779,7 @@ private struct VoiceAnnotatorView: View {
 
             // 底部交付动作栏
             HStack(spacing: 10) {
-                Toggle("同时加入 AI 视频素材篮", isOn: $alsoAddToBasket)
+                Toggle("同时加入 AI Agent 素材篮", isOn: $alsoAddToBasket)
                     .font(.system(size: 11.5))
 
                 Spacer()

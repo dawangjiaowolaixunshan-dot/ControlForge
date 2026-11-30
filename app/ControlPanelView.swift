@@ -615,12 +615,12 @@ struct ControlPanelView: View {
         }
     }
 
-    // MARK: - 卡片 5：AI 视频素材篮（零后台交接桥）
+    // MARK: - 卡片 5：AI Agent 素材篮（零后台交接桥）
 
     private var videoBasketCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Label("AI 视频素材篮", systemImage: "film.stack")
+                Label("AI Agent 素材篮", systemImage: "tray.full.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(store.videoBasket.isEmpty ? .primary : .purple)
                 if !store.videoBasket.isEmpty {
@@ -644,7 +644,7 @@ struct ControlPanelView: View {
             }
 
             if store.videoBasket.isEmpty {
-                Text("在下方「最近文件」点胶片图标加入截图或录屏，一键整理并交给反重力 / Gemini 制作短视频")
+                Text("在下方「最近文件」点收集图标加入截图或录屏，一键打包并交给任意 AI Agent（剪视频、写教程、提需求）")
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -724,7 +724,7 @@ struct ControlPanelView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 11))
-                            Text("打包并复制给反重力 / Gemini 做视频")
+                            Text("打包并复制给 AI Agent")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -833,12 +833,12 @@ struct ControlPanelView: View {
                         Button {
                             store.toggleBasketItem(from: item)
                         } label: {
-                            Image(systemName: inBasket ? "film.stack.fill" : "film.stack")
+                            Image(systemName: inBasket ? "tray.full.fill" : "tray.and.arrow.down")
                                 .font(.system(size: 11))
                                 .foregroundColor(inBasket ? .purple : .primary)
                         }
                         .buttonStyle(.plain)
-                        .help(inBasket ? "已加入 AI 视频素材篮（点击移出）" : "加入 AI 视频素材篮")
+                        .help(inBasket ? "已加入 AI Agent 素材篮（点击移出）" : "加入 AI Agent 素材篮")
 
                         Button {
                             SystemHardware.openFile(path: item.path)

@@ -1022,7 +1022,7 @@ final class ControlCenterStore: ObservableObject {
                 }
                 self.flashStatusBarBadge("✓ 口播成图")
                 let tip = addToBasket
-                    ? "口播批注图已保存复制，并已加入 AI 素材篮 ✓"
+                    ? "口播批注图已保存复制，并已加入 AI Agent 素材篮 ✓"
                     : (shouldPin ? "口播批注图已保存、复制并钉在屏幕上 ✓" : "口播批注图已保存并复制到剪贴板 ✓")
                 self.showToast(tip, kind: .success, duration: 3.4, showFloatingHUD: true)
             }
@@ -1075,11 +1075,11 @@ final class ControlCenterStore: ObservableObject {
     func toggleBasketItem(from item: HistoryItem) {
         if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path }) {
             videoBasket.remove(at: idx)
-            showToast("已从 AI 素材篮移除", kind: .info)
+            showToast("已从 AI Agent 素材篮移除", kind: .info)
         } else {
             let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
             addBasketItem(path: item.path, kind: kind, note: "", durationSecs: item.duration_secs)
-            showToast("已加入 AI 视频素材篮（共 \(videoBasket.count) 项）", kind: .success)
+            showToast("已加入 AI Agent 素材篮（共 \(videoBasket.count) 项）", kind: .success)
         }
     }
 
@@ -1121,13 +1121,13 @@ final class ControlCenterStore: ObservableObject {
 
     func clearBasket() {
         videoBasket.removeAll()
-        showToast("已清空 AI 视频素材篮", kind: .info)
+        showToast("已清空 AI Agent 素材篮", kind: .info)
     }
 
     func exportVideoBasket(openFolder: Bool = false) {
         let items = videoBasket
         guard !items.isEmpty else {
-            showToast("素材篮还是空的，先点下方文件旁的「+素材」加入", kind: .warning)
+            showToast("素材篮还是空的，先点下方文件旁的收集图标加入", kind: .warning)
             return
         }
         let baseDir = config.recording_dir.isEmpty
@@ -1141,7 +1141,7 @@ final class ControlCenterStore: ObservableObject {
                 DispatchQueue.main.async {
                     self.flashStatusBarBadge("✓ 素材已复制")
                     self.showToast(
-                        "已打包 \(exported.itemCount) 项素材并复制制片指令，直接粘贴给反重力或 Gemini 即可开剪 ✓",
+                        "已打包 \(exported.itemCount) 项素材并复制指令，直接粘贴给任意 AI Agent 即可使用 ✓",
                         kind: .success,
                         duration: 4.2,
                         showFloatingHUD: true
