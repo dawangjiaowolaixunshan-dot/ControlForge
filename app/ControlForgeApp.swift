@@ -9,6 +9,21 @@ struct ControlForgeLauncher {
 
     @MainActor
     static func main() {
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-showcase"),
+           idx + 1 < CommandLine.arguments.count {
+            let outDir = CommandLine.arguments[idx + 1]
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            do {
+                try ShowcaseRenderer.renderAll(to: outDir)
+                print("SHOWCASE_OK: \(outDir)")
+                exit(0)
+            } catch {
+                fputs("SHOWCASE_ERR: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
+
         let app = NSApplication.shared
         let delegate = AppDelegate()
         keptDelegate = delegate

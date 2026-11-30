@@ -3,11 +3,12 @@ set -eu
 cd "$(dirname "$0")/.."
 
 export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET="14.0"
 
 SWIFT_TARGET="$(uname -m)-apple-macosx14.0"
 APP="${CONTROLFORGE_APP_DIR:-$PWD/target/控台.app}"
 
-echo "[1/5] 编译 Rust 核心静态库..."
+echo "[1/5] 编译 Rust 核心静态库（目标 macOS 14.0+）..."
 cargo build --release
 
 echo "[2/5] 生成独立应用图标..."
@@ -39,6 +40,9 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     -framework CoreAudio \
     -framework AudioToolbox \
     -framework CoreGraphics \
+    -framework CoreImage \
+    -framework CoreMedia \
+    -framework ScreenCaptureKit \
     -framework Vision \
     -framework Speech \
     -framework AVFoundation \
@@ -47,6 +51,8 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     app/OcrAndPin.swift \
     app/VoiceAnnotator.swift \
     app/VideoBasket.swift \
+    app/SystemAudioRecorder.swift \
+    app/ShowcaseRenderer.swift \
     app/FloatingSupport.swift \
     app/RustBridge.swift \
     app/ControlPanelView.swift \
@@ -65,13 +71,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
  <key>CFBundleDisplayName</key><string>控台</string>
  <key>CFBundleIconFile</key><string>AppIcon</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleShortVersionString</key><string>0.3.0</string>
- <key>CFBundleVersion</key><string>3</string>
+ <key>CFBundleShortVersionString</key><string>0.4.0</string>
+ <key>CFBundleVersion</key><string>4</string>
  <key>LSMinimumSystemVersion</key><string>14.0</string>
  <key>LSUIElement</key><true/>
  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
  <key>CFBundleLocalizations</key><array><string>zh_CN</string><string>en</string></array>
- <key>NSScreenCaptureUsageDescription</key><string>控台需要屏幕录制权限以提供防卡死录屏与零动画极速截屏功能。</string>
+ <key>NSScreenCaptureUsageDescription</key><string>控台需要屏幕录制权限以提供防卡死录屏、系统声音内录与零动画极速截屏功能。</string>
  <key>NSMicrophoneUsageDescription</key><string>控台仅在开启同步录麦、点击口播批注或调整输入静音时访问麦克风。</string>
  <key>NSSpeechRecognitionUsageDescription</key><string>控台仅在你主动点击口播批注时使用本地语音识别将口播内容转为图片字幕，平时不进行任何后台监听。</string>
  <key>NSBluetoothAlwaysUsageDescription</key><string>控台需要访问蓝牙状态以提供快捷蓝牙开关。</string>
@@ -82,7 +88,18 @@ PLIST
 
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-echo "[5/5] 执行本地签名..."
-codesign --force --deep --sign - --identifier local.controlforge.app "$APP" >/dev/null 2>&1
+echo "[5/5] 执行代码签名..."
+SIGN_ID="${CONTROLFORGE_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ] && security find-identity -p codesigning 2>/dev/null | grep -q '"ControlForge Local Signer"'; then
+    SIGN_ID="ControlForge Local Signer"
+fi
+
+if [ -n "$SIGN_ID" ]; then
+    echo "使用本机固定代码签名证书: ${SIGN_ID}（升级不再掉权限）"
+    codesign --force --deep --sign "$SIGN_ID" --timestamp=none --identifier local.controlforge.app "$APP"
+else
+    echo "未检测到本地固定证书，使用临时自签名（ad-hoc）"
+    codesign --force --deep --sign - --timestamp=none --identifier local.controlforge.app "$APP"
+fi
 
 echo "构建完成: $APP"

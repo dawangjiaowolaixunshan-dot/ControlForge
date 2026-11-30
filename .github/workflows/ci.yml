@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS Apple Silicon)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          swift --version
+
+      - name: Run Rust core unit tests
+        run: cargo test --verbose
+
+      - name: Build macOS application bundle
+        run: |
+          chmod +x scripts/build-app.sh
+          ./scripts/build-app.sh
+          ls -lh target/控台.app/Contents/MacOS/ControlForge
+          codesign --verify --strict target/控台.app

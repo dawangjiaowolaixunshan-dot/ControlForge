@@ -33,7 +33,34 @@ struct ConfigSnapshot: Codable, Equatable {
     var recording_dir: String
     var auto_copy_screenshot: Bool
     var record_microphone: Bool
+    var record_system_audio: Bool
     var show_clicks_in_recording: Bool
+
+    init(
+        screenshot_dir: String,
+        recording_dir: String,
+        auto_copy_screenshot: Bool,
+        record_microphone: Bool,
+        record_system_audio: Bool = false,
+        show_clicks_in_recording: Bool
+    ) {
+        self.screenshot_dir = screenshot_dir
+        self.recording_dir = recording_dir
+        self.auto_copy_screenshot = auto_copy_screenshot
+        self.record_microphone = record_microphone
+        self.record_system_audio = record_system_audio
+        self.show_clicks_in_recording = show_clicks_in_recording
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        screenshot_dir = try c.decodeIfPresent(String.self, forKey: .screenshot_dir) ?? ""
+        recording_dir = try c.decodeIfPresent(String.self, forKey: .recording_dir) ?? ""
+        auto_copy_screenshot = try c.decodeIfPresent(Bool.self, forKey: .auto_copy_screenshot) ?? true
+        record_microphone = try c.decodeIfPresent(Bool.self, forKey: .record_microphone) ?? false
+        record_system_audio = try c.decodeIfPresent(Bool.self, forKey: .record_system_audio) ?? false
+        show_clicks_in_recording = try c.decodeIfPresent(Bool.self, forKey: .show_clicks_in_recording) ?? false
+    }
 }
 
 struct HistoryItem: Codable, Identifiable, Equatable {
@@ -147,6 +174,7 @@ final class ControlCenterStore: ObservableObject {
         recording_dir: "",
         auto_copy_screenshot: true,
         record_microphone: false,
+        record_system_audio: false,
         show_clicks_in_recording: false
     )
     @Published var history: [HistoryItem] = []
@@ -186,6 +214,8 @@ final class ControlCenterStore: ObservableObject {
 
     private let regionSelector = RegionSelectionController()
     private let recordingBorder = RecordingBorderOverlay()
+    private let systemAudioRecorder = NativeSystemAudioRecorder()
+    @Published var isNativeSystemAudioRecording = false
     private var pinManager: PinnedImageManager?
     private var voiceAnnotator: VoiceAnnotatorController?
     private var pollTimer: Timer?
@@ -196,6 +226,27 @@ final class ControlCenterStore: ObservableObject {
     init() {
         cf_init()
         DebugLogger.log("控台启动，当前录屏权限=\(hasScreenPermission)")
+        systemAudioRecorder.onUnexpectedStop = { [weak self] msg in
+            guard let self else { return }
+            self.isNativeSystemAudioRecording = false
+            self.recordingBorder.hide()
+            self.recorder = RecorderSnapshot(
+                phase: "error",
+                mode: "",
+                output_path: nil,
+                pid: nil,
+                elapsed_secs: 0,
+                started_epoch: nil,
+                with_mic: false,
+                show_clicks: false,
+                region: nil,
+                last_error: msg,
+                last_finished_path: self.recorder.last_finished_path,
+                external_capture_count: self.recorder.external_capture_count
+            )
+            self.showToast(msg, kind: .error, duration: 4.5, showFloatingHUD: true)
+            self.onStatusBarNeedUpdate?()
+        }
         refreshAll()
         startPolling()
     }
@@ -203,6 +254,7 @@ final class ControlCenterStore: ObservableObject {
     deinit {
         pollTimer?.invalidate()
         recordingBorder.hide()
+        systemAudioRecorder.forceAbort()
         cf_shutdown()
     }
 
@@ -212,9 +264,35 @@ final class ControlCenterStore: ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.pollTickCount += 1
+            if self.isNativeSystemAudioRecording {
+                self.syncNativeRecordingTick()
+                return
+            }
             if self.recorder.isRecording || self.recorder.isStopping || self.pollTickCount % 3 == 0 {
                 self.refreshLight()
             }
+        }
+    }
+
+    private func syncNativeRecordingTick() {
+        guard systemAudioRecorder.isRecording else { return }
+        let next = RecorderSnapshot(
+            phase: "recording",
+            mode: systemAudioRecorder.currentMode,
+            output_path: recorder.output_path,
+            pid: nil,
+            elapsed_secs: systemAudioRecorder.elapsedSecs,
+            started_epoch: recorder.started_epoch,
+            with_mic: systemAudioRecorder.currentWithMic,
+            show_clicks: false,
+            region: systemAudioRecorder.currentRegion,
+            last_error: nil,
+            last_finished_path: recorder.last_finished_path,
+            external_capture_count: recorder.external_capture_count
+        )
+        if recorder != next {
+            recorder = next
+            onStatusBarNeedUpdate?()
         }
     }
 
@@ -310,11 +388,17 @@ final class ControlCenterStore: ObservableObject {
         config newConfig: ConfigSnapshot,
         history newHistory: [HistoryItem]
     ) {
-        let wasRecording = recorder.isRecording
-        if recorder != newRec { recorder = newRec }
         if keepAwake != newKeepAwake { keepAwake = newKeepAwake }
         if config != newConfig { config = newConfig }
         if history != newHistory { history = newHistory }
+
+        // 若正在使用原生 ScreenCaptureKit 系统内录引擎，不让 Rust 空闲状态覆盖录制态
+        if isNativeSystemAudioRecording {
+            return
+        }
+
+        let wasRecording = recorder.isRecording
+        if recorder != newRec { recorder = newRec }
 
         if newRec.isRecording, let region = newRec.region {
             if !wasRecording {
@@ -427,16 +511,22 @@ final class ControlCenterStore: ObservableObject {
     // MARK: - 防卡死录屏控制
 
     func startFullscreenRecording(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求全屏录屏 isRecordingTransition=\(isRecordingTransition)")
+        DebugLogger.log("请求全屏录屏 isRecordingTransition=\(isRecordingTransition), sysAudio=\(config.record_system_audio)")
         guard !isRecordingTransition else { return }
         guard ensureScreenCapturePermission(actionName: "全屏录屏") else {
             return
         }
 
         let withMic = config.record_microphone
+        let withSystemAudio = config.record_system_audio
         let showClicks = config.show_clicks_in_recording
         dismissPanel()
         isRecordingTransition = true
+
+        if withSystemAudio {
+            startNativeSystemAudioRecording(mode: "fullscreen_sysaudio", region: nil, withMic: withMic)
+            return
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
@@ -453,13 +543,14 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func startRegionRecording(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求选区录屏 isRecordingTransition=\(isRecordingTransition)")
+        DebugLogger.log("请求选区录屏 isRecordingTransition=\(isRecordingTransition), sysAudio=\(config.record_system_audio)")
         guard !isRecordingTransition else { return }
         guard ensureScreenCapturePermission(actionName: "选区录屏") else {
             return
         }
 
         let withMic = config.record_microphone
+        let withSystemAudio = config.record_system_audio
         let showClicks = config.show_clicks_in_recording
         dismissPanel()
 
@@ -471,6 +562,10 @@ final class ControlCenterStore: ObservableObject {
                     return
                 }
                 self.isRecordingTransition = true
+                if withSystemAudio {
+                    self.startNativeSystemAudioRecording(mode: "region_sysaudio", region: rect, withMic: withMic)
+                    return
+                }
                 self.recordQueue.async {
                     let raw = self.callRustString {
                         cf_start_recording_region(rect.x, rect.y, rect.width, rect.height, withMic, showClicks)
@@ -486,11 +581,122 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
+    private func startNativeSystemAudioRecording(mode: String, region: ScreenCaptureRect?, withMic: Bool) {
+        let dir = config.recording_dir.isEmpty
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path
+            : config.recording_dir
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            Task {
+                do {
+                    let path = try await self.systemAudioRecorder.start(
+                        mode: mode,
+                        region: region,
+                        outputDir: dir,
+                        withMic: withMic
+                    )
+                    await MainActor.run {
+                        self.isRecordingTransition = false
+                        self.isNativeSystemAudioRecording = true
+                        if let region {
+                            self.recordingBorder.show(rect: region)
+                        }
+                        self.recorder = RecorderSnapshot(
+                            phase: "recording",
+                            mode: mode,
+                            output_path: path,
+                            pid: nil,
+                            elapsed_secs: 0,
+                            started_epoch: UInt64(Date().timeIntervalSince1970),
+                            with_mic: withMic,
+                            show_clicks: false,
+                            region: region,
+                            last_error: nil,
+                            last_finished_path: self.recorder.last_finished_path,
+                            external_capture_count: self.recorder.external_capture_count
+                        )
+                        self.showToast(
+                            withMic ? "已开始内录（含电脑系统声 + 麦克风）" : "已开始内录（含电脑系统声音）",
+                            kind: .success,
+                            duration: 2.6,
+                            showFloatingHUD: true
+                        )
+                        self.onStatusBarNeedUpdate?()
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.isRecordingTransition = false
+                        self.isNativeSystemAudioRecording = false
+                        self.recordingBorder.hide()
+                        self.showToast("启动系统内录失败：\(error.localizedDescription)", kind: .error, duration: 4.5, showFloatingHUD: true)
+                        DebugLogger.log("系统内录失败: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
     func stopRecording() {
-        DebugLogger.log("请求停止录屏")
+        DebugLogger.log("请求停止录屏 native=\(isNativeSystemAudioRecording)")
         guard !isRecordingTransition else { return }
         isRecordingTransition = true
         recordingBorder.hide()
+
+        if isNativeSystemAudioRecording {
+            recorder = RecorderSnapshot(
+                phase: "stopping",
+                mode: recorder.mode,
+                output_path: recorder.output_path,
+                pid: nil,
+                elapsed_secs: recorder.elapsed_secs,
+                started_epoch: recorder.started_epoch,
+                with_mic: recorder.with_mic,
+                show_clicks: false,
+                region: nil,
+                last_error: nil,
+                last_finished_path: recorder.last_finished_path,
+                external_capture_count: recorder.external_capture_count
+            )
+            onStatusBarNeedUpdate?()
+            Task {
+                let outcome = await self.systemAudioRecorder.stop()
+                await MainActor.run {
+                    self.isNativeSystemAudioRecording = false
+                    self.isRecordingTransition = false
+                    self.recorder = RecorderSnapshot(
+                        phase: "idle",
+                        mode: "",
+                        output_path: nil,
+                        pid: nil,
+                        elapsed_secs: 0,
+                        started_epoch: nil,
+                        with_mic: false,
+                        show_clicks: false,
+                        region: nil,
+                        last_error: outcome.path == nil ? "内录已停止，但未生成有效视频文件" : nil,
+                        last_finished_path: outcome.path ?? self.recorder.last_finished_path,
+                        external_capture_count: self.recorder.external_capture_count
+                    )
+                    if let path = outcome.path {
+                        self.registerExternalCapture(
+                            kind: "recording",
+                            mode: outcome.mode,
+                            path: path,
+                            durationSecs: Int64(outcome.durationSecs)
+                        )
+                        self.flashStatusBarBadge("✓ 已存盘")
+                        self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, showFloatingHUD: true)
+                    } else {
+                        self.showToast("内录已停止（录制时间过短，未生成文件）", kind: .warning, duration: 3.6, showFloatingHUD: true)
+                    }
+                    self.onStatusBarNeedUpdate?()
+                    self.refreshAll()
+                }
+            }
+            return
+        }
+
         recordQueue.async { [weak self] in
             guard let self else { return }
             let raw = self.callRustString { cf_stop_recording() }
@@ -519,6 +725,10 @@ final class ControlCenterStore: ObservableObject {
     func emergencyResetRecording() {
         DebugLogger.log("请求急救复位")
         recordingBorder.hide()
+        if isNativeSystemAudioRecording {
+            systemAudioRecorder.forceAbort()
+            isNativeSystemAudioRecording = false
+        }
         isScreenshotRunning = false
         isRecordingTransition = true
         recordQueue.async { [weak self] in
@@ -819,13 +1029,13 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
-    private func registerExternalCapture(kind: String, mode: String, path: String) {
+    private func registerExternalCapture(kind: String, mode: String, path: String, durationSecs: Int64 = -1) {
         controlQueue.async { [weak self] in
             guard let self else { return }
             _ = kind.withCString { kPtr in
                 mode.withCString { mPtr in
                     path.withCString { pPtr in
-                        self.callRustString { cf_register_capture_record(kPtr, mPtr, pPtr) }
+                        self.callRustString { cf_register_capture_record(kPtr, mPtr, pPtr, durationSecs) }
                     }
                 }
             }

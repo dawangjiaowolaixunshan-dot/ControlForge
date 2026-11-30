@@ -291,6 +291,7 @@ pub extern "C" fn cf_register_capture_record(
     kind: *const c_char,
     mode: *const c_char,
     path: *const c_char,
+    duration_secs: i64,
 ) -> *mut c_char {
     if kind.is_null() || mode.is_null() || path.is_null() {
         return into_c_string(err_json("记录参数为空"));
@@ -318,7 +319,11 @@ pub extern "C" fn cf_register_capture_record(
         path: path_str.clone(),
         created_at_epoch: epoch,
         size_bytes,
-        duration_secs: None,
+        duration_secs: if duration_secs >= 0 {
+            Some(duration_secs as u64)
+        } else {
+            None
+        },
     });
     into_c_string(ok_json(
         "已写入最近记录",

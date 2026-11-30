@@ -6,6 +6,7 @@ struct ControlPanelView: View {
     @ObservedObject var store: ControlCenterStore
     @ObservedObject var hotKeys: HotKeyCenter
     @Binding var isPinned: Bool
+    var isShowcaseMode: Bool = false
     let dismissPanel: () -> Void
     let quitApp: () -> Void
 
@@ -33,6 +34,16 @@ struct ControlPanelView: View {
                         .padding(.bottom, 4)
                 }
                 .frame(maxHeight: 545)
+            } else if isShowcaseMode {
+                VStack(spacing: 10) {
+                    recordingCard
+                    screenshotCard
+                    audioAndDisplayCard
+                    quickTilesGrid
+                    videoBasketCard
+                    recentHistoryCard
+                }
+                .padding(.bottom, 4)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 10) {
@@ -50,7 +61,15 @@ struct ControlPanelView: View {
         }
         .padding(12)
         .frame(width: 376)
-        .background(VisualEffectBlur())
+        .background(
+            Group {
+                if isShowcaseMode {
+                    Color(red: 0.11, green: 0.13, blue: 0.18).opacity(0.96)
+                } else {
+                    VisualEffectBlur()
+                }
+            }
+        )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -264,10 +283,10 @@ struct ControlPanelView: View {
                 VStack(spacing: 8) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(store.recorder.mode == "region" ? "正在选区录屏" : "正在全屏录屏")
+                            Text(store.recorder.mode.contains("region") ? "正在选区录屏" : "正在全屏录屏")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.red)
-                            Text(store.recorder.with_mic ? "已同步收录麦克风" : "仅录制屏幕画面")
+                            Text(recordingAudioSubtitle)
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
@@ -336,9 +355,17 @@ struct ControlPanelView: View {
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     toggleChip(
-                        title: "录制麦克风",
+                        title: "系统内录声",
+                        icon: store.config.record_system_audio ? "speaker.wave.2.fill" : "speaker.slash",
+                        active: store.config.record_system_audio
+                    ) {
+                        store.updateConfig { $0.record_system_audio.toggle() }
+                    }
+
+                    toggleChip(
+                        title: "麦克风",
                         icon: store.config.record_microphone ? "mic.fill" : "mic.slash",
                         active: store.config.record_microphone
                     ) {
@@ -346,7 +373,7 @@ struct ControlPanelView: View {
                     }
 
                     toggleChip(
-                        title: "显示点击",
+                        title: "点按圈",
                         icon: "cursorarrow.click.2",
                         active: store.config.show_clicks_in_recording
                     ) {
@@ -407,7 +434,7 @@ struct ControlPanelView: View {
             HStack(spacing: 8) {
                 actionBigButton(
                     title: "口播批注",
-                    subtitle: hotKeys.label(for: .voiceAnnotateRegion) + " 说话出图",
+                    subtitle: hotKeys.label(for: .voiceAnnotateRegion) + " 说话+画框打码",
                     icon: "mic.badge.plus",
                     tint: .purple
                 ) {
@@ -437,7 +464,7 @@ struct ControlPanelView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .frame(width: 58, alignment: .leading)
 
-                if !store.outputDevices.isEmpty {
+                if !store.outputDevices.isEmpty && !isShowcaseMode {
                     Picker("", selection: Binding(
                         get: { store.selectedOutputDeviceID },
                         set: { store.selectOutputDevice($0) }
@@ -450,7 +477,7 @@ struct ControlPanelView: View {
                     .pickerStyle(.menu)
                     .controlSize(.small)
                 } else {
-                    Text("默认音频设备")
+                    Text(isShowcaseMode ? "MacBook Pro 扬声器" : "默认音频设备")
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -472,14 +499,18 @@ struct ControlPanelView: View {
                 .buttonStyle(.plain)
                 .help(store.outputMuted ? "取消静音" : "一键静音")
 
-                Slider(
-                    value: Binding(
-                        get: { Double(store.outputVolume) },
-                        set: { store.setVolume(Float($0)) }
-                    ),
-                    in: 0...1
-                )
-                .controlSize(.small)
+                if isShowcaseMode {
+                    showcaseSliderBar(value: Double(store.outputVolume), tint: .accentColor)
+                } else {
+                    Slider(
+                        value: Binding(
+                            get: { Double(store.outputVolume) },
+                            set: { store.setVolume(Float($0)) }
+                        ),
+                        in: 0...1
+                    )
+                    .controlSize(.small)
+                }
 
                 Button {
                     store.toggleInputMute()
@@ -510,14 +541,18 @@ struct ControlPanelView: View {
                     .clipShape(Circle())
 
                 if let bright = store.brightness {
-                    Slider(
-                        value: Binding(
-                            get: { Double(bright) },
-                            set: { store.setBrightness(Float($0)) }
-                        ),
-                        in: 0.05...1.0
-                    )
-                    .controlSize(.small)
+                    if isShowcaseMode {
+                        showcaseSliderBar(value: Double(bright), tint: .orange)
+                    } else {
+                        Slider(
+                            value: Binding(
+                                get: { Double(bright) },
+                                set: { store.setBrightness(Float($0)) }
+                            ),
+                            in: 0.05...1.0
+                        )
+                        .controlSize(.small)
+                    }
                     Text("\(Int(round(bright * 100)))%")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundColor(.secondary)
@@ -657,16 +692,27 @@ struct ControlPanelView: View {
                             .help("移出素材篮")
                         }
 
-                        TextField(
-                            "可选：写一句镜头解说或画面说明…",
-                            text: Binding(
-                                get: { item.note },
-                                set: { store.updateBasketNote(id: item.id, note: $0) }
+                        if isShowcaseMode {
+                            Text(item.note.isEmpty ? "可选：写一句镜头解说或画面说明…" : item.note)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        } else {
+                            TextField(
+                                "可选：写一句镜头解说或画面说明…",
+                                text: Binding(
+                                    get: { item.note },
+                                    set: { store.updateBasketNote(id: item.id, note: $0) }
+                                )
                             )
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.mini)
-                        .font(.system(size: 10.5))
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.mini)
+                            .font(.system(size: 10.5))
+                        }
                     }
                     .padding(.vertical, 2)
                 }
@@ -909,6 +955,12 @@ struct ControlPanelView: View {
                 ))
                 .font(.system(size: 12))
 
+                Toggle("默认录制电脑内部声音（免虚拟声卡）", isOn: Binding(
+                    get: { store.config.record_system_audio },
+                    set: { val in store.updateConfig { $0.record_system_audio = val } }
+                ))
+                .font(.system(size: 12))
+
                 Toggle("默认同时录制麦克风声音", isOn: Binding(
                     get: { store.config.record_microphone },
                     set: { val in store.updateConfig { $0.record_microphone = val } }
@@ -1081,6 +1133,33 @@ struct ControlPanelView: View {
             .clipShape(RoundedRectangle(cornerRadius: 11))
         }
         .buttonStyle(.plain)
+    }
+
+    private func showcaseSliderBar(value: Double, tint: Color) -> some View {
+        GeometryReader { g in
+            let w = max(12, g.size.width * CGFloat(min(max(value, 0), 1)))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.14)).frame(height: 5)
+                Capsule().fill(tint).frame(width: w, height: 5)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 13, height: 13)
+                    .shadow(radius: 1.5)
+                    .offset(x: max(0, min(w - 6.5, g.size.width - 13)))
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: 16)
+    }
+
+    private var recordingAudioSubtitle: String {
+        let hasSys = store.recorder.mode.contains("sysaudio") || store.isNativeSystemAudioRecording
+        switch (hasSys, store.recorder.with_mic) {
+        case (true, true): return "同步录制：电脑系统声 + 麦克风"
+        case (true, false): return "同步录制：电脑内部声音（免虚拟声卡）"
+        case (false, true): return "同步录制：屏幕画面 + 麦克风"
+        case (false, false): return "仅录制屏幕画面"
+        }
     }
 
     private func historyMetaText(_ item: HistoryItem) -> String {

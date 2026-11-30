@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub recording_dir: String,
     pub auto_copy_screenshot: bool,
     pub record_microphone: bool,
+    pub record_system_audio: bool,
     pub show_clicks_in_recording: bool,
 }
 
@@ -29,17 +30,19 @@ impl AppConfig {
                 .to_string(),
             auto_copy_screenshot: true,
             record_microphone: false,
+            record_system_audio: false,
             show_clicks_in_recording: false,
         }
     }
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"screenshot_dir\":{},\"recording_dir\":{},\"auto_copy_screenshot\":{},\"record_microphone\":{},\"show_clicks_in_recording\":{}}}",
+            "{{\"screenshot_dir\":{},\"recording_dir\":{},\"auto_copy_screenshot\":{},\"record_microphone\":{},\"record_system_audio\":{},\"show_clicks_in_recording\":{}}}",
             json_str(&self.screenshot_dir),
             json_str(&self.recording_dir),
             self.auto_copy_screenshot,
             self.record_microphone,
+            self.record_system_audio,
             self.show_clicks_in_recording,
         )
     }
@@ -63,6 +66,9 @@ impl AppConfig {
         }
         if let Some(v) = val.get("record_microphone").and_then(JsonValue::as_bool) {
             self.record_microphone = v;
+        }
+        if let Some(v) = val.get("record_system_audio").and_then(JsonValue::as_bool) {
+            self.record_system_audio = v;
         }
         if let Some(v) = val.get("show_clicks_in_recording").and_then(JsonValue::as_bool) {
             self.show_clicks_in_recording = v;
@@ -151,6 +157,9 @@ impl StateStore {
                     }
                     if let Some(b) = cfg.get("record_microphone").and_then(JsonValue::as_bool) {
                         store.config.record_microphone = b;
+                    }
+                    if let Some(b) = cfg.get("record_system_audio").and_then(JsonValue::as_bool) {
+                        store.config.record_system_audio = b;
                     }
                     if let Some(b) = cfg.get("show_clicks_in_recording").and_then(JsonValue::as_bool) {
                         store.config.show_clicks_in_recording = b;
