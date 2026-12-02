@@ -59,7 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store = ControlCenterStore()
-        recordingHUD = RecordingHUDController(store: store) { [weak self] in
+        hotKeys = HotKeyCenter { [weak self] action in
+            self?.handleHotKeyAction(action)
+        }
+        recordingHUD = RecordingHUDController(store: store, hotKeys: hotKeys) { [weak self] in
             self?.openPanel()
         }
         store.onStatusBarNeedUpdate = { [weak self] in
@@ -71,10 +74,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         store.onPermissionBlocked = { [weak self] in
             self?.openPanel()
-        }
-
-        hotKeys = HotKeyCenter { [weak self] action in
-            self?.handleHotKeyAction(action)
         }
 
         // 优先尝试靠右侧排位，尽量避开 MacBook 刘海遮挡

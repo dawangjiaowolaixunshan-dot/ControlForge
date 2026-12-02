@@ -361,14 +361,16 @@ final class HotKeyCenter: ObservableObject {
     }
 }
 
-/// 录屏专属迷你悬浮停止条：专治刘海屏菜单栏图标被遮挡，随时一眼看清录屏秒表并一键停止。
+/// 录屏专属迷你悬浮停止条：选区录屏自动紧贴选区红框外缘（优先正下方，空间不足自动翻转到正上方），并直接印出停录快捷键提示。
 final class RecordingHUDController {
     private var panel: NSPanel?
     private let store: ControlCenterStore
+    private let hotKeys: HotKeyCenter
     private let onOpenMainPanel: () -> Void
 
-    init(store: ControlCenterStore, onOpenMainPanel: @escaping () -> Void) {
+    init(store: ControlCenterStore, hotKeys: HotKeyCenter, onOpenMainPanel: @escaping () -> Void) {
         self.store = store
+        self.hotKeys = hotKeys
         self.onOpenMainPanel = onOpenMainPanel
     }
 
@@ -383,7 +385,7 @@ final class RecordingHUDController {
     private func showIfNeeded() {
         if let panel {
             if !panel.isVisible {
-                positionAtTopRight(panel)
+                positionSmartly(panel)
                 panel.orderFrontRegardless()
             }
             return
@@ -391,11 +393,12 @@ final class RecordingHUDController {
 
         let hudView = RecordingHUDView(
             store: store,
+            hotKeys: hotKeys,
             onStop: { [weak self] in self?.store.stopRecording() },
             onOpenPanel: onOpenMainPanel
         )
         let host = NSHostingController(rootView: hudView)
-        let size = NSSize(width: 196, height: 34)
+        let size = NSSize(width: 254, height: 36)
 
         let p = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
@@ -414,17 +417,46 @@ final class RecordingHUDController {
         p.contentViewController = host
         p.setContentSize(size)
 
-        positionAtTopRight(p)
+        positionSmartly(p)
         p.orderFrontRegardless()
         self.panel = p
     }
 
-    private func positionAtTopRight(_ panel: NSPanel) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    private func positionSmartly(_ panel: NSPanel) {
+        guard let primary = NSScreen.screens.first else { return }
+        let screen = NSScreen.main ?? primary
         let visible = screen.visibleFrame
-        let x = visible.maxX - panel.frame.width - 14
-        let y = visible.maxY - panel.frame.height - 8
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        let panelW = panel.frame.width
+        let panelH = panel.frame.height
+        let gap: CGFloat = 12
+
+        if let rect = store.recorder.region {
+            let primaryHeight = primary.frame.height
+            let regionBottomY = primaryHeight - CGFloat(rect.y) - CGFloat(rect.height)
+            let regionTopY = primaryHeight - CGFloat(rect.y)
+            let regionMidX = CGFloat(rect.x) + CGFloat(rect.width) / 2
+
+            let clampedX = min(
+                max(regionMidX - panelW / 2, visible.minX + 10),
+                visible.maxX - panelW - 10
+            )
+
+            // 优先紧贴选区红框正下方外缘；底部空间不够时自动翻到正上方外缘
+            let belowY = regionBottomY - panelH - gap
+            let aboveY = regionTopY + gap
+            if belowY >= visible.minY + 6 {
+                panel.setFrameOrigin(NSPoint(x: round(clampedX), y: round(belowY)))
+                return
+            } else if aboveY + panelH <= visible.maxY - 6 {
+                panel.setFrameOrigin(NSPoint(x: round(clampedX), y: round(aboveY)))
+                return
+            }
+        }
+
+        // 全屏录屏或选区撑满上下边缘时，稳稳停靠在右上角顶栏正下方
+        let x = visible.maxX - panelW - 14
+        let y = visible.maxY - panelH - 8
+        panel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
     }
 
     func hide() {
@@ -435,8 +467,14 @@ final class RecordingHUDController {
 
 private struct RecordingHUDView: View {
     @ObservedObject var store: ControlCenterStore
+    @ObservedObject var hotKeys: HotKeyCenter
     let onStop: () -> Void
     let onOpenPanel: () -> Void
+
+    private var stopShortcutLabel: String {
+        let isRegion = store.recorder.mode.contains("region") || store.recorder.region != nil
+        return hotKeys.label(for: isRegion ? .toggleRecordRegion : .toggleRecordFullscreen)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -453,20 +491,29 @@ private struct RecordingHUDView: View {
                 .background(Color.white.opacity(0.25))
 
             Button(action: onStop) {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 9))
-                    Text(store.recorder.isStopping ? "收尾" : "停止")
+                    Text(store.recorder.isStopping ? "收尾中…" : "停止")
                         .font(.system(size: 11.5, weight: .semibold))
+                    if !store.recorder.isStopping {
+                        Text(stopShortcutLabel)
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.22))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
                 .background(Color.red)
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(store.recorder.isStopping)
+            .help("点击停止并保存，或直接按键盘快捷键 \(stopShortcutLabel)")
 
             Button(action: onOpenPanel) {
                 Image(systemName: "slider.horizontal.3")
@@ -478,10 +525,10 @@ private struct RecordingHUDView: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
-        .background(Color.black.opacity(0.84))
+        .background(Color.black.opacity(0.86))
         .overlay(
             Capsule()
-                .stroke(Color.red.opacity(0.55), lineWidth: 1)
+                .stroke(Color.red.opacity(0.6), lineWidth: 1)
         )
         .clipShape(Capsule())
     }

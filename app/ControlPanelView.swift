@@ -300,9 +300,10 @@ struct ControlPanelView: View {
                         Button {
                             store.stopRecording()
                         } label: {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Image(systemName: "stop.fill")
-                                Text(store.recorder.isStopping ? "正在保存视频…" : "停止并保存录屏")
+                                let stopKey = hotKeys.label(for: store.recorder.mode.contains("region") ? .toggleRecordRegion : .toggleRecordFullscreen)
+                                Text(store.recorder.isStopping ? "正在保存视频…" : "停止并保存录屏（\(stopKey)）")
                                     .fontWeight(.semibold)
                             }
                             .frame(maxWidth: .infinity)
