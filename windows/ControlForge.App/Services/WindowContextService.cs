@@ -80,14 +80,14 @@ public sealed class WindowContextService
         var results = new List<WindowInfo>();
         int zOrder = 0;
 
-        Win32Interop.EnumWindows((hwnd, _) =>
+        Win32Interop.EnumWindows((hwnd, lParam) =>
         {
             if (hwnd == IntPtr.Zero || !Win32Interop.IsWindowVisible(hwnd) || Win32Interop.IsIconic(hwnd))
             {
                 return true;
             }
 
-            _ = Win32Interop.GetWindowThreadProcessId(hwnd, out uint pid);
+            Win32Interop.GetWindowThreadProcessId(hwnd, out uint pid);
             if (effectiveExcludePid != 0 && pid == effectiveExcludePid)
             {
                 return true;
