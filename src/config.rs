@@ -1,9 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::json::{json_opt_u64, json_str, parse_json, JsonValue};
+use crate::json::{json_opt_str, json_opt_u64, json_str, parse_json, JsonValue};
 
 const MAX_HISTORY_ITEMS: usize = 20;
+
+pub fn is_valid_naming_style(style: &str) -> bool {
+    matches!(style, "date_first" | "kind_first" | "content_date_first")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -13,6 +17,9 @@ pub struct AppConfig {
     pub record_microphone: bool,
     pub record_system_audio: bool,
     pub show_clicks_in_recording: bool,
+    pub auto_analyze_capture: bool,
+    pub rename_analyzed_files: bool,
+    pub naming_style: String,
 }
 
 impl AppConfig {
@@ -32,18 +39,24 @@ impl AppConfig {
             record_microphone: false,
             record_system_audio: false,
             show_clicks_in_recording: false,
+            auto_analyze_capture: true,
+            rename_analyzed_files: true,
+            naming_style: "date_first".to_string(),
         }
     }
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"screenshot_dir\":{},\"recording_dir\":{},\"auto_copy_screenshot\":{},\"record_microphone\":{},\"record_system_audio\":{},\"show_clicks_in_recording\":{}}}",
+            "{{\"screenshot_dir\":{},\"recording_dir\":{},\"auto_copy_screenshot\":{},\"record_microphone\":{},\"record_system_audio\":{},\"show_clicks_in_recording\":{},\"auto_analyze_capture\":{},\"rename_analyzed_files\":{},\"naming_style\":{}}}",
             json_str(&self.screenshot_dir),
             json_str(&self.recording_dir),
             self.auto_copy_screenshot,
             self.record_microphone,
             self.record_system_audio,
             self.show_clicks_in_recording,
+            self.auto_analyze_capture,
+            self.rename_analyzed_files,
+            json_str(&self.naming_style),
         )
     }
 
@@ -73,6 +86,24 @@ impl AppConfig {
         if let Some(v) = val.get("show_clicks_in_recording").and_then(JsonValue::as_bool) {
             self.show_clicks_in_recording = v;
         }
+        if let Some(v) = val.get("auto_analyze_capture").and_then(JsonValue::as_bool) {
+            self.auto_analyze_capture = v;
+        }
+        if let Some(v) = val.get("rename_analyzed_files").and_then(JsonValue::as_bool) {
+            self.rename_analyzed_files = v;
+        }
+        if let Some(style) = val.get("naming_style").and_then(JsonValue::as_str) {
+            let trimmed = style.trim();
+            if !trimmed.is_empty() {
+                if !is_valid_naming_style(trimmed) {
+                    return Err(format!(
+                        "不支持的命名风格 \"{}\"，可选 date_first / kind_first / content_date_first",
+                        trimmed
+                    ));
+                }
+                self.naming_style = trimmed.to_string();
+            }
+        }
         Ok(())
     }
 }
@@ -86,12 +117,17 @@ pub struct CaptureRecord {
     pub created_at_epoch: u64,
     pub size_bytes: u64,
     pub duration_secs: Option<u64>,
+    pub display_title: Option<String>,
+    pub content_date: Option<String>,
+    pub category: Option<String>,
+    pub app_name: Option<String>,
+    pub summary: Option<String>,
 }
 
 impl CaptureRecord {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"id\":{},\"kind\":{},\"mode\":{},\"path\":{},\"created_at_epoch\":{},\"size_bytes\":{},\"duration_secs\":{}}}",
+            "{{\"id\":{},\"kind\":{},\"mode\":{},\"path\":{},\"created_at_epoch\":{},\"size_bytes\":{},\"duration_secs\":{},\"display_title\":{},\"content_date\":{},\"category\":{},\"app_name\":{},\"summary\":{}}}",
             json_str(&self.id),
             json_str(&self.kind),
             json_str(&self.mode),
@@ -99,6 +135,11 @@ impl CaptureRecord {
             self.created_at_epoch,
             self.size_bytes,
             json_opt_u64(self.duration_secs),
+            json_opt_str(self.display_title.as_deref()),
+            json_opt_str(self.content_date.as_deref()),
+            json_opt_str(self.category.as_deref()),
+            json_opt_str(self.app_name.as_deref()),
+            json_opt_str(self.summary.as_deref()),
         )
     }
 
@@ -111,8 +152,20 @@ impl CaptureRecord {
             created_at_epoch: v.get("created_at_epoch")?.as_u64()?,
             size_bytes: v.get("size_bytes")?.as_u64()?,
             duration_secs: v.get("duration_secs").and_then(JsonValue::as_u64),
+            display_title: opt_non_empty_str(v.get("display_title")),
+            content_date: opt_non_empty_str(v.get("content_date")),
+            category: opt_non_empty_str(v.get("category")),
+            app_name: opt_non_empty_str(v.get("app_name")),
+            summary: opt_non_empty_str(v.get("summary")),
         })
     }
+}
+
+fn opt_non_empty_str(v: Option<&JsonValue>) -> Option<String> {
+    v.and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +217,18 @@ impl StateStore {
                     if let Some(b) = cfg.get("show_clicks_in_recording").and_then(JsonValue::as_bool) {
                         store.config.show_clicks_in_recording = b;
                     }
+                    if let Some(b) = cfg.get("auto_analyze_capture").and_then(JsonValue::as_bool) {
+                        store.config.auto_analyze_capture = b;
+                    }
+                    if let Some(b) = cfg.get("rename_analyzed_files").and_then(JsonValue::as_bool) {
+                        store.config.rename_analyzed_files = b;
+                    }
+                    if let Some(s) = cfg.get("naming_style").and_then(JsonValue::as_str) {
+                        let trimmed = s.trim();
+                        if is_valid_naming_style(trimmed) {
+                            store.config.naming_style = trimmed.to_string();
+                        }
+                    }
                 }
                 if let Some(items) = root.get("history").and_then(JsonValue::as_array) {
                     store.history = items
@@ -183,6 +248,38 @@ impl StateStore {
             self.history.truncate(MAX_HISTORY_ITEMS);
         }
         let _ = self.save();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_record_metadata(
+        &mut self,
+        old_path: &str,
+        new_path: Option<&str>,
+        size_bytes: Option<u64>,
+        display_title: Option<String>,
+        content_date: Option<String>,
+        category: Option<String>,
+        app_name: Option<String>,
+        summary: Option<String>,
+    ) -> Result<bool, String> {
+        let Some(rec) = self.history.iter_mut().find(|r| r.path == old_path) else {
+            return Ok(false);
+        };
+        if let Some(np) = new_path {
+            if !np.is_empty() {
+                rec.path = np.to_string();
+            }
+        }
+        if let Some(sz) = size_bytes {
+            rec.size_bytes = sz;
+        }
+        rec.display_title = display_title;
+        rec.content_date = content_date;
+        rec.category = category;
+        rec.app_name = app_name;
+        rec.summary = summary;
+        self.save()?;
+        Ok(true)
     }
 
     pub fn clear_history(&mut self) {

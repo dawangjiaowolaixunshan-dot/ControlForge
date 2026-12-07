@@ -47,6 +47,11 @@ fn state_store_persists_config_and_history_atomically() {
         created_at_epoch: 1700000000,
         size_bytes: 12345,
         duration_secs: None,
+        display_title: None,
+        content_date: None,
+        category: None,
+        app_name: None,
+        summary: None,
     });
 
     let reloaded = StateStore::load_from_path(state_file, &dir);
@@ -212,5 +217,109 @@ fn region_rect_rejects_tiny_selection() {
         false,
     );
     assert!(res.is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_store_loads_legacy_json_with_defaults() {
+    let dir = temp_test_dir("legacy_json");
+    let state_file = dir.join("state.json");
+    let legacy = r#"{"config":{"screenshot_dir":"/tmp/shots","recording_dir":"/tmp/recs","auto_copy_screenshot":false,"record_microphone":true,"record_system_audio":false,"show_clicks_in_recording":true},"history":[{"id":"shot-old","kind":"screenshot","mode":"region","path":"/tmp/shots/old.png","created_at_epoch":1700000100,"size_bytes":4096,"duration_secs":null}]}"#;
+    fs::write(&state_file, legacy.as_bytes()).unwrap();
+
+    let store = StateStore::load_from_path(state_file, &dir);
+    assert!(!store.config.auto_copy_screenshot);
+    assert!(store.config.record_microphone);
+    assert!(store.config.show_clicks_in_recording);
+    assert!(store.config.auto_analyze_capture);
+    assert!(store.config.rename_analyzed_files);
+    assert_eq!(store.config.naming_style, "date_first");
+
+    assert_eq!(store.history.len(), 1);
+    let rec = &store.history[0];
+    assert_eq!(rec.path, "/tmp/shots/old.png");
+    assert_eq!(rec.display_title, None);
+    assert_eq!(rec.content_date, None);
+    assert_eq!(rec.category, None);
+    assert_eq!(rec.app_name, None);
+    assert_eq!(rec.summary, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_store_patches_analysis_config_and_updates_metadata() {
+    let dir = temp_test_dir("meta_update");
+    let state_file = dir.join("state.json");
+    let mut store = StateStore::load_from_path(state_file.clone(), &dir);
+
+    assert!(store
+        .config
+        .apply_json_patch(r#"{"naming_style":"unknown_style"}"#)
+        .is_err());
+
+    store
+        .config
+        .apply_json_patch(
+            r#"{"auto_analyze_capture":false,"rename_analyzed_files":false,"naming_style":"content_date_first"}"#,
+        )
+        .unwrap();
+    assert!(!store.config.auto_analyze_capture);
+    assert!(!store.config.rename_analyzed_files);
+    assert_eq!(store.config.naming_style, "content_date_first");
+
+    let old_path = dir.join("截屏_20261207_131200.png");
+    let new_path = dir.join("2026-12-01_发票_京东办公用品_328元.png");
+    let old_str = old_path.to_string_lossy().to_string();
+    let new_str = new_path.to_string_lossy().to_string();
+
+    store.push_record(CaptureRecord {
+        id: "shot-2".into(),
+        kind: "screenshot".into(),
+        mode: "region".into(),
+        path: old_str.clone(),
+        created_at_epoch: 1796620320,
+        size_bytes: 1024,
+        duration_secs: None,
+        display_title: None,
+        content_date: None,
+        category: None,
+        app_name: None,
+        summary: None,
+    });
+
+    let updated = store
+        .update_record_metadata(
+            &old_str,
+            Some(&new_str),
+            Some(2048),
+            Some("京东办公用品_328元".into()),
+            Some("2026-12-01".into()),
+            Some("发票".into()),
+            Some("Chrome".into()),
+            Some("电子发票 价税合计 328.00元".into()),
+        )
+        .unwrap();
+    assert!(updated);
+
+    let not_found = store
+        .update_record_metadata("/tmp/not_exists.png", None, None, None, None, None, None, None)
+        .unwrap();
+    assert!(!not_found);
+
+    let reloaded = StateStore::load_from_path(state_file, &dir);
+    assert!(!reloaded.config.auto_analyze_capture);
+    assert!(!reloaded.config.rename_analyzed_files);
+    assert_eq!(reloaded.config.naming_style, "content_date_first");
+    assert_eq!(reloaded.history.len(), 1);
+    let item = &reloaded.history[0];
+    assert_eq!(item.path, new_str);
+    assert_eq!(item.size_bytes, 2048);
+    assert_eq!(item.display_title.as_deref(), Some("京东办公用品_328元"));
+    assert_eq!(item.content_date.as_deref(), Some("2026-12-01"));
+    assert_eq!(item.category.as_deref(), Some("发票"));
+    assert_eq!(item.app_name.as_deref(), Some("Chrome"));
+    assert_eq!(item.summary.as_deref(), Some("电子发票 价税合计 328.00元"));
+
     let _ = fs::remove_dir_all(&dir);
 }

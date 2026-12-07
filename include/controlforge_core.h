@@ -45,6 +45,17 @@ char *cf_set_dark_mode(bool enabled);
 char *cf_update_config(const char *config_json);
 char *cf_clear_history(void);
 
+// 原地更新指定捕获记录的路径与离线分析元数据（任意可选参数传 NULL 或空串表示清空/不修改路径）
+char *cf_update_capture_metadata(
+    const char *old_path,
+    const char *new_path,
+    const char *display_title,
+    const char *content_date,
+    const char *category,
+    const char *app_name,
+    const char *summary
+);
+
 #ifdef __cplusplus
 }
 #endif

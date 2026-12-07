@@ -177,6 +177,11 @@ pub extern "C" fn cf_stop_recording() -> *mut c_char {
                     created_at_epoch: epoch,
                     size_bytes: outcome.size_bytes,
                     duration_secs: Some(outcome.duration_secs),
+                    display_title: None,
+                    content_date: None,
+                    category: None,
+                    app_name: None,
+                    summary: None,
                 });
             }
             let msg = if outcome.forced_kill {
@@ -251,6 +256,11 @@ pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
                     created_at_epoch: epoch,
                     size_bytes: outcome.size_bytes,
                     duration_secs: None,
+                    display_title: None,
+                    content_date: None,
+                    category: None,
+                    app_name: None,
+                    summary: None,
                 });
             }
             let extra = format!(
@@ -324,6 +334,11 @@ pub extern "C" fn cf_register_capture_record(
         } else {
             None
         },
+        display_title: None,
+        content_date: None,
+        category: None,
+        app_name: None,
+        summary: None,
     });
     into_c_string(ok_json(
         "已写入最近记录",
@@ -401,4 +416,87 @@ pub extern "C" fn cf_clear_history() -> *mut c_char {
     let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
     store.clear_history();
     into_c_string(ok_json("最近记录已清空", ""))
+}
+
+fn read_opt_c_str(ptr: *const c_char, trim_whitespace: bool) -> Result<Option<String>, String> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    let raw = unsafe {
+        CStr::from_ptr(ptr)
+            .to_str()
+            .map_err(|_| "参数不是有效 UTF-8".to_string())?
+    };
+    let candidate = if trim_whitespace { raw.trim() } else { raw };
+    if candidate.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(candidate.to_string()))
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_update_capture_metadata(
+    old_path: *const c_char,
+    new_path: *const c_char,
+    display_title: *const c_char,
+    content_date: *const c_char,
+    category: *const c_char,
+    app_name: *const c_char,
+    summary: *const c_char,
+) -> *mut c_char {
+    let old_path_str = match read_opt_c_str(old_path, false) {
+        Ok(Some(s)) => s,
+        Ok(None) => return into_c_string(err_json("原文件路径参数为空")),
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let new_path_opt = match read_opt_c_str(new_path, false) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let display_title_opt = match read_opt_c_str(display_title, true) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let content_date_opt = match read_opt_c_str(content_date, true) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let category_opt = match read_opt_c_str(category, true) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let app_name_opt = match read_opt_c_str(app_name, true) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    let summary_opt = match read_opt_c_str(summary, true) {
+        Ok(v) => v,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+
+    let target_path = new_path_opt.as_deref().unwrap_or(&old_path_str);
+    let size_bytes = std::fs::metadata(target_path)
+        .ok()
+        .map(|m| m.len())
+        .filter(|&len| len > 0);
+
+    let rt = runtime();
+    let mut store = rt.store.lock().unwrap_or_else(|e| e.into_inner());
+    match store.update_record_metadata(
+        &old_path_str,
+        new_path_opt.as_deref(),
+        size_bytes,
+        display_title_opt,
+        content_date_opt,
+        category_opt,
+        app_name_opt,
+        summary_opt,
+    ) {
+        Ok(updated) => into_c_string(ok_json(
+            if updated { "记录元数据已更新" } else { "未找到对应记录，已跳过更新" },
+            &format!("\"updated\":{},\"path\":{}", updated, json_str(target_path)),
+        )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
 }
