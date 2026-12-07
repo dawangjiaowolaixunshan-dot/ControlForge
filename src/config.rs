@@ -2,11 +2,44 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::json::{json_opt_str, json_opt_u64, json_str, parse_json, JsonValue};
+use crate::platform::atomic_replace_file;
 
 const MAX_HISTORY_ITEMS: usize = 20;
 
 pub fn is_valid_naming_style(style: &str) -> bool {
     matches!(style, "date_first" | "kind_first" | "content_date_first")
+}
+
+/// 构造跨平台默认媒体保存目录（截屏目录, 录屏目录）
+pub fn default_dirs_for_platform(home: &Path, is_windows: bool) -> (String, String) {
+    let screenshot_dir = home
+        .join("Pictures")
+        .join("ControlForge")
+        .to_string_lossy()
+        .to_string();
+    let rec_folder = if is_windows { "Videos" } else { "Movies" };
+    let recording_dir = home
+        .join(rec_folder)
+        .join("ControlForge")
+        .to_string_lossy()
+        .to_string();
+    (screenshot_dir, recording_dir)
+}
+
+#[allow(dead_code)]
+pub fn default_state_file_for_macos(home: &Path) -> PathBuf {
+    home.join("Library")
+        .join("Application Support")
+        .join("ControlForge")
+        .join("state.json")
+}
+
+#[allow(dead_code)]
+pub fn default_state_file_for_windows(local_app_data: Option<&Path>, home: &Path) -> PathBuf {
+    local_app_data
+        .unwrap_or(home)
+        .join("ControlForge")
+        .join("state.json")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,17 +57,14 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn default_for_home(home: &Path) -> Self {
+        Self::default_for_platform(home, cfg!(target_os = "windows"))
+    }
+
+    pub fn default_for_platform(home: &Path, is_windows: bool) -> Self {
+        let (screenshot_dir, recording_dir) = default_dirs_for_platform(home, is_windows);
         Self {
-            screenshot_dir: home
-                .join("Pictures")
-                .join("ControlForge")
-                .to_string_lossy()
-                .to_string(),
-            recording_dir: home
-                .join("Movies")
-                .join("ControlForge")
-                .to_string_lossy()
-                .to_string(),
+            screenshot_dir,
+            recording_dir,
             auto_copy_screenshot: true,
             record_microphone: false,
             record_system_audio: false,
@@ -178,11 +208,7 @@ pub struct StateStore {
 impl StateStore {
     pub fn load_default() -> Self {
         let home = user_home_dir();
-        let state_file = home
-            .join("Library")
-            .join("Application Support")
-            .join("ControlForge")
-            .join("state.json");
+        let state_file = default_state_file_path(&home);
         Self::load_from_path(state_file, &home)
     }
 
@@ -299,7 +325,7 @@ impl StateStore {
         );
         let tmp_path = self.state_file.with_extension("json.tmp");
         fs::write(&tmp_path, payload.as_bytes()).map_err(|e| format!("写入临时状态失败: {e}"))?;
-        fs::rename(&tmp_path, &self.state_file).map_err(|e| format!("替换状态文件失败: {e}"))?;
+        atomic_replace_file(&tmp_path, &self.state_file)?;
         Ok(())
     }
 
@@ -309,6 +335,36 @@ impl StateStore {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn default_state_file_path(home: &Path) -> PathBuf {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    default_state_file_for_windows(local_app_data.as_deref(), home)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn default_state_file_path(home: &Path) -> PathBuf {
+    default_state_file_for_macos(home)
+}
+
+#[cfg(target_os = "windows")]
+pub fn user_home_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
+        return PathBuf::from(p);
+    }
+    if let (Some(drive), Some(path)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+        let mut combined = PathBuf::from(drive);
+        combined.push(path);
+        return combined;
+    }
+    if let Some(p) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
+        return PathBuf::from(p);
+    }
+    std::env::temp_dir()
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn user_home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -319,7 +375,7 @@ pub fn expand_tilde(path: &str) -> String {
     if path == "~" {
         return user_home_dir().to_string_lossy().to_string();
     }
-    if let Some(rest) = path.strip_prefix("~/") {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         return user_home_dir().join(rest).to_string_lossy().to_string();
     }
     path.to_string()

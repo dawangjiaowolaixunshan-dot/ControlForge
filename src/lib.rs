@@ -1,8 +1,8 @@
+mod analyzer;
 mod config;
 mod json;
+mod platform;
 mod recorder;
-mod screenshot;
-mod system;
 
 #[cfg(test)]
 mod tests;
@@ -11,14 +11,16 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::sync::{Mutex, OnceLock};
 
-use crate::config::{CaptureRecord, StateStore};
-use crate::json::{json_opt_str, json_str};
-use crate::recorder::{CaptureRect, RecorderEngine};
-use crate::screenshot::{capture_screenshot, ScreenshotMode};
-use crate::system::{
-    detect_wifi_device, err_json, get_dark_mode, get_wifi_status, now_epoch_secs, ok_json,
-    set_dark_mode, set_wifi_enabled, KeepAwakeManager,
+use crate::analyzer::{
+    analyze_text_layout_json, analyze_video_frames_json, format_capture_filename_json,
 };
+use crate::config::{CaptureRecord, StateStore};
+use crate::json::{err_json, json_opt_str, json_str, ok_json};
+use crate::platform::{
+    capture_screenshot, detect_wifi_device, get_dark_mode, get_wifi_status, now_epoch_secs,
+    set_dark_mode, set_wifi_enabled, KeepAwakeManager, ScreenshotMode,
+};
+use crate::recorder::{CaptureRect, RecorderEngine};
 
 struct Runtime {
     store: Mutex<StateStore>,
@@ -497,6 +499,57 @@ pub extern "C" fn cf_update_capture_metadata(
             if updated { "记录元数据已更新" } else { "未找到对应记录，已跳过更新" },
             &format!("\"updated\":{},\"path\":{}", updated, json_str(target_path)),
         )),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+fn read_required_c_json(ptr: *const c_char, empty_err: &str) -> Result<String, String> {
+    if ptr.is_null() {
+        return Err(empty_err.to_string());
+    }
+    let s = unsafe {
+        CStr::from_ptr(ptr)
+            .to_str()
+            .map_err(|_| "输入 JSON 不是有效 UTF-8".to_string())?
+    };
+    if s.trim().is_empty() {
+        return Err(empty_err.to_string());
+    }
+    Ok(s.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn cf_analyze_text_layout_json(input_json: *const c_char) -> *mut c_char {
+    let raw = match read_required_c_json(input_json, "分析输入 JSON 为空") {
+        Ok(s) => s,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    match analyze_text_layout_json(&raw) {
+        Ok(out) => into_c_string(out),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_analyze_video_frames_json(input_json: *const c_char) -> *mut c_char {
+    let raw = match read_required_c_json(input_json, "视频帧分析输入 JSON 为空") {
+        Ok(s) => s,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    match analyze_video_frames_json(&raw) {
+        Ok(out) => into_c_string(out),
+        Err(err) => into_c_string(err_json(&err)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cf_format_capture_filename_json(input_json: *const c_char) -> *mut c_char {
+    let raw = match read_required_c_json(input_json, "命名格式化输入 JSON 为空") {
+        Ok(s) => s,
+        Err(err) => return into_c_string(err_json(&err)),
+    };
+    match format_capture_filename_json(&raw) {
+        Ok(out) => into_c_string(out),
         Err(err) => into_c_string(err_json(&err)),
     }
 }

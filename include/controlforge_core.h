@@ -56,6 +56,15 @@ char *cf_update_capture_metadata(
     const char *summary
 );
 
+// 纯离线单图/单帧 OCR 版面分析（返回建议分类、标题、内容日期、摘要与建议文件名 JSON）
+char *cf_analyze_text_layout_json(const char *input_json);
+
+// 跨帧视频 OCR 投票聚合分析（结合抽帧权重与窗口上下文返回最终建议文件名 JSON）
+char *cf_analyze_video_frames_json(const char *input_json);
+
+// 根据已有分析结果与目标命名风格（date_first / kind_first / content_date_first）瞬时重算建议文件名
+char *cf_format_capture_filename_json(const char *input_json);
+
 #ifdef __cplusplus
 }
 #endif

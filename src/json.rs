@@ -1,10 +1,11 @@
-/// 零依赖安全 JSON 编解码工具，供 FFI 快照与本地配置文件持久化使用。
+/// 零依赖安全 JSON 编解码工具，供 FFI 快照、规则分析与本地配置文件持久化使用。
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
     Bool(bool),
     Int(i64),
+    Float(f64),
     Str(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
@@ -28,12 +29,33 @@ impl JsonValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             JsonValue::Int(n) => Some(*n),
+            JsonValue::Float(f) => {
+                if f.is_finite() && *f >= (i64::MIN as f64) && *f <= (i64::MAX as f64) {
+                    Some(*f as i64)
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
 
     pub fn as_u64(&self) -> Option<u64> {
         self.as_i64().and_then(|v| if v >= 0 { Some(v as u64) } else { None })
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            JsonValue::Float(f) => {
+                if f.is_finite() {
+                    Some(*f)
+                } else {
+                    None
+                }
+            }
+            JsonValue::Int(n) => Some(*n as f64),
+            _ => None,
+        }
     }
 
     pub fn as_array(&self) -> Option<&[JsonValue]> {
@@ -96,6 +118,41 @@ pub fn json_opt_u32(input: Option<u32>) -> String {
     }
 }
 
+/// 格式化合法有限浮点为 JSON 数字（规避 NaN、Infinity 与 -0.0）
+pub fn json_f64(value: f64) -> String {
+    if !value.is_finite() {
+        return "0.0".to_string();
+    }
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    let s = format!("{normalized:.6}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.contains('.') || !s.contains('.') {
+        if trimmed.is_empty() || trimmed == "-" {
+            "0.0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        format!("{trimmed}.0")
+    }
+}
+
+pub fn ok_json(message: &str, extra_fields: &str) -> String {
+    if extra_fields.is_empty() {
+        format!("{{\"ok\":true,\"message\":{}}}", json_str(message))
+    } else {
+        format!(
+            "{{\"ok\":true,\"message\":{},{}}}",
+            json_str(message),
+            extra_fields
+        )
+    }
+}
+
+pub fn err_json(message: &str) -> String {
+    format!("{{\"ok\":false,\"message\":{}}}", json_str(message))
+}
+
 pub fn parse_json(input: &str) -> Result<JsonValue, String> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
@@ -137,7 +194,7 @@ impl<'a> Parser<'a> {
             Some(b't') => self.expect_literal(b"true", JsonValue::Bool(true)),
             Some(b'f') => self.expect_literal(b"false", JsonValue::Bool(false)),
             Some(b'n') => self.expect_literal(b"null", JsonValue::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_int(),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
             Some(other) => Err(format!("JSON 语法错误：意外字符 '{}'（位置 {}）", other as char, self.pos)),
             None => Err("JSON 输入意外结束".to_string()),
         }
@@ -152,7 +209,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_int(&mut self) -> Result<JsonValue, String> {
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
@@ -164,21 +221,56 @@ impl<'a> Parser<'a> {
         if self.pos == digits_start {
             return Err(format!("JSON 数字格式错误（位置 {}）", start));
         }
-        // 若存在小数或指数，兼容跳过并截断为整数
+
+        let mut is_float = false;
         if self.peek() == Some(b'.') {
+            is_float = true;
             self.pos += 1;
+            let frac_start = self.pos;
             while let Some(b'0'..=b'9') = self.peek() {
                 self.pos += 1;
             }
-            let slice = std::str::from_utf8(&self.bytes[start..self.pos])
-                .map_err(|e| format!("UTF-8 错误: {e}"))?;
-            let f: f64 = slice.parse().map_err(|e| format!("数字解析失败: {e}"))?;
-            return Ok(JsonValue::Int(f as i64));
+            if self.pos == frac_start {
+                return Err(format!("JSON 小数部分格式错误（位置 {}）", start));
+            }
         }
+
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(format!("JSON 指数部分格式错误（位置 {}）", start));
+            }
+        }
+
         let slice = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|e| format!("UTF-8 错误: {e}"))?;
-        let n: i64 = slice.parse().map_err(|e| format!("整数解析失败: {e}"))?;
-        Ok(JsonValue::Int(n))
+
+        if is_float {
+            let f: f64 = slice.parse().map_err(|e| format!("浮点解析失败: {e}"))?;
+            if !f.is_finite() {
+                return Err(format!("JSON 不支持非有限浮点数: {slice}"));
+            }
+            return Ok(JsonValue::Float(f));
+        }
+
+        match slice.parse::<i64>() {
+            Ok(n) => Ok(JsonValue::Int(n)),
+            Err(_) => {
+                let f: f64 = slice.parse().map_err(|e| format!("数字解析失败: {e}"))?;
+                if !f.is_finite() {
+                    return Err(format!("JSON 数字溢出: {slice}"));
+                }
+                Ok(JsonValue::Float(f))
+            }
+        }
     }
 
     fn parse_string(&mut self) -> Result<String, String> {

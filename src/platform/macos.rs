@@ -1,8 +1,10 @@
+use std::fs;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::json::{json_opt_str, json_str};
+use crate::platform::{now_epoch_secs, ScreenshotMode, ScreenshotOutcome, WifiStatus};
+use crate::recorder::unique_file_path;
 
 /// macOS POSIX 本地时间格式化结构与外部函数声明（零第三方依赖）
 #[repr(C)]
@@ -29,16 +31,8 @@ pub const SIGINT: i32 = 2;
 pub const SIGTERM: i32 = 15;
 pub const SIGKILL: i32 = 9;
 
-pub fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-pub fn now_local_timestamp() -> String {
-    let epoch = now_epoch_secs() as i64;
-    let mut tm = Tm {
+fn zero_tm() -> Tm {
+    Tm {
         tm_sec: 0,
         tm_min: 0,
         tm_hour: 0,
@@ -50,7 +44,23 @@ pub fn now_local_timestamp() -> String {
         tm_isdst: 0,
         tm_gmtoff: 0,
         tm_zone: std::ptr::null(),
-    };
+    }
+}
+
+pub fn local_tz_offset_secs() -> i32 {
+    let epoch = now_epoch_secs() as i64;
+    let mut tm = zero_tm();
+    unsafe {
+        if !localtime_r(&epoch, &mut tm).is_null() {
+            return tm.tm_gmtoff as i32;
+        }
+    }
+    0
+}
+
+pub fn now_local_timestamp() -> String {
+    let epoch = now_epoch_secs() as i64;
+    let mut tm = zero_tm();
     unsafe {
         if !localtime_r(&epoch, &mut tm).is_null() {
             return format!(
@@ -67,24 +77,74 @@ pub fn now_local_timestamp() -> String {
     format!("{}", epoch)
 }
 
-#[derive(Debug, Clone)]
-pub struct WifiStatus {
-    pub available: bool,
-    pub device: Option<String>,
-    pub powered_on: bool,
-    pub network_name: Option<String>,
+pub fn atomic_replace_file(tmp_path: &Path, target_path: &Path) -> Result<(), String> {
+    fs::rename(tmp_path, target_path).map_err(|e| format!("替换状态文件失败: {e}"))
 }
 
-impl WifiStatus {
-    pub fn to_json(&self) -> String {
-        format!(
-            "{{\"available\":{},\"device\":{},\"powered_on\":{},\"network_name\":{}}}",
-            self.available,
-            json_opt_str(self.device.as_deref()),
-            self.powered_on,
-            json_opt_str(self.network_name.as_deref()),
-        )
+/// 极速无动画截屏：不传递 `-u`，彻底跳过苹果自带的右下角浮动缩略图等待动画，瞬间落盘。
+pub fn capture_screenshot(mode: ScreenshotMode, output_dir: &str) -> Result<ScreenshotOutcome, String> {
+    let dir_path = Path::new(output_dir);
+    fs::create_dir_all(dir_path).map_err(|e| format!("创建截屏目录失败: {e}"))?;
+
+    let file_name = format!("截屏_{}.png", now_local_timestamp());
+    let target_path = unique_file_path(dir_path, &file_name);
+    let target_str = target_path.to_string_lossy().to_string();
+
+    let mut args: Vec<&str> = vec!["-x"];
+    match mode {
+        ScreenshotMode::Region => {
+            args.push("-i");
+            args.push("-s");
+        }
+        ScreenshotMode::Fullscreen => {
+            args.push("-m");
+        }
+        ScreenshotMode::Window => {
+            args.push("-i");
+            args.push("-w");
+            args.push("-o");
+        }
     }
+    args.push(&target_str);
+
+    let output = Command::new("/usr/sbin/screencapture")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("启动极速截屏失败: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if target_path.exists() {
+            let _ = fs::remove_file(&target_path);
+        }
+        if stderr.is_empty() {
+            return Err("截屏未能完成，请检查是否已授予“录屏与系统录音”权限".to_string());
+        }
+        return Err(format!("截屏失败：{stderr}"));
+    }
+
+    // 用户按 Esc 取消交互截屏时，screencapture 返回 0 且不创建文件
+    let meta = match fs::metadata(&target_path) {
+        Ok(m) if m.len() > 0 => m,
+        _ => {
+            if target_path.exists() {
+                let _ = fs::remove_file(&target_path);
+            }
+            return Ok(ScreenshotOutcome {
+                cancelled: true,
+                mode: mode.as_str().to_string(),
+                path: None,
+                size_bytes: 0,
+            });
+        }
+    };
+
+    Ok(ScreenshotOutcome {
+        cancelled: false,
+        mode: mode.as_str().to_string(),
+        path: Some(target_str),
+        size_bytes: meta.len(),
+    })
 }
 
 pub struct KeepAwakeManager {
@@ -317,20 +377,4 @@ pub fn force_kill_external_capture_processes(own_pid: Option<u32>) -> usize {
         }
     }
     killed
-}
-
-pub fn ok_json(message: &str, extra_fields: &str) -> String {
-    if extra_fields.is_empty() {
-        format!("{{\"ok\":true,\"message\":{}}}", json_str(message))
-    } else {
-        format!(
-            "{{\"ok\":true,\"message\":{},{}}}",
-            json_str(message),
-            extra_fields
-        )
-    }
-}
-
-pub fn err_json(message: &str) -> String {
-    format!("{{\"ok\":false,\"message\":{}}}", json_str(message))
 }
