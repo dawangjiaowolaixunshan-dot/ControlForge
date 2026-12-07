@@ -641,6 +641,7 @@ pub use macos_engine::SpawnFn;
 #[cfg(not(target_os = "macos"))]
 pub use stub_engine::RecorderEngine;
 
+#[allow(dead_code)]
 pub fn unique_file_path(dir: &Path, base_name: &str) -> PathBuf {
     let candidate = dir.join(base_name);
     if !candidate.exists() {

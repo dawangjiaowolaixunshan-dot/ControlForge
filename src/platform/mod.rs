@@ -45,6 +45,7 @@ impl ScreenshotMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn as_str(&self) -> &'static str {
         match self {
             ScreenshotMode::Region => "region",

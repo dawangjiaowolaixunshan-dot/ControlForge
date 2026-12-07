@@ -452,11 +452,21 @@ fn platform_default_paths_match_macos_and_windows_contracts() {
 
     let mac_home = Path::new("/Users/tester");
     let (mac_shots, mac_recs) = default_dirs_for_platform(mac_home, false);
-    assert_eq!(mac_shots, "/Users/tester/Pictures/ControlForge");
-    assert_eq!(mac_recs, "/Users/tester/Movies/ControlForge");
+    assert_eq!(
+        mac_shots,
+        mac_home.join("Pictures").join("ControlForge").to_string_lossy()
+    );
+    assert_eq!(
+        mac_recs,
+        mac_home.join("Movies").join("ControlForge").to_string_lossy()
+    );
     assert_eq!(
         default_state_file_for_macos(mac_home),
-        PathBuf::from("/Users/tester/Library/Application Support/ControlForge/state.json")
+        mac_home
+            .join("Library")
+            .join("Application Support")
+            .join("ControlForge")
+            .join("state.json")
     );
 }
 
