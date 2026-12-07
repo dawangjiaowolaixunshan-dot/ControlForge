@@ -31,9 +31,43 @@ enum ShowcaseRenderer {
             show_clicks_in_recording: true
         )
         store.history = [
-            HistoryItem(id: "h1", kind: "screenshot", mode: "voice_annotated", path: "/tmp/口播批注_20261130_091205.png", created_at_epoch: 1796001125, size_bytes: 428_000, duration_secs: nil),
-            HistoryItem(id: "h2", kind: "recording", mode: "fullscreen_sysaudio", path: "/tmp/内录录屏_20261130_090814.mov", created_at_epoch: 1796000894, size_bytes: 18_420_000, duration_secs: 42),
-            HistoryItem(id: "h3", kind: "screenshot", mode: "region", path: "/tmp/截屏_20261130_090421.png", created_at_epoch: 1796000661, size_bytes: 312_000, duration_secs: nil),
+            HistoryItem(
+                id: "h1",
+                kind: "screenshot",
+                mode: "voice_annotated",
+                path: "/tmp/2026-11-30_0912_截屏_导出按钮改深色并遮掉客户手机号.png",
+                created_at_epoch: 1796001125,
+                size_bytes: 428_000,
+                duration_secs: nil,
+                display_title: "导出按钮改深色并遮掉客户手机号",
+                category: "截屏",
+                summary: "项目数据看板 · 预览演示"
+            ),
+            HistoryItem(
+                id: "h2",
+                kind: "recording",
+                mode: "fullscreen_sysaudio",
+                path: "/tmp/2026-11-30_0908_录屏_控台演示.mov",
+                created_at_epoch: 1796000894,
+                size_bytes: 18_420_000,
+                duration_secs: 42,
+                display_title: "控台系统内录演示",
+                category: "录屏"
+            ),
+            HistoryItem(
+                id: "h3",
+                kind: "screenshot",
+                mode: "region",
+                path: "/tmp/2026-11-30_0904_发票_京东办公用品_328元.png",
+                created_at_epoch: 1796000661,
+                size_bytes: 312_000,
+                duration_secs: nil,
+                display_title: "京东办公用品_328元",
+                content_date: "2026-11-28",
+                category: "发票",
+                app_name: "Chrome",
+                summary: "电子发票 价税合计 ¥328.00"
+            ),
         ]
         store.videoBasket = [
             VideoBasketItem(id: "b1", sourcePath: "/tmp/口播批注_20261130_091205.png", kind: "annotated", note: "片头界面展示 + 口播亮点说明", durationSecs: nil),

@@ -766,6 +766,16 @@ struct ControlPanelView: View {
                     .buttonStyle(.plain)
                     .foregroundColor(.orange)
                 }
+                Button {
+                    store.openBatchOrganizer()
+                } label: {
+                    Label("整理旧文件", systemImage: "wand.and.stars")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help("扫描已有截图或录屏文件夹，离线分析并批量智能重命名")
+
                 if !store.history.isEmpty {
                     Button("清空") {
                         store.clearHistory()
@@ -784,21 +794,44 @@ struct ControlPanelView: View {
             } else {
                 ForEach(store.history.prefix(5)) { item in
                     let inBasket = store.isInBasket(path: item.path)
-                    HStack(spacing: 7) {
+                    let isAnalyzing = store.analyzingPaths.contains(item.path)
+                    HStack(spacing: 6) {
                         Image(systemName: item.kind == "recording" ? "film" : (item.mode == "voice_annotated" ? "mic.circle" : "photo"))
                             .font(.system(size: 12))
                             .foregroundColor(item.kind == "recording" ? .red : (item.mode == "voice_annotated" ? .purple : .accentColor))
                             .frame(width: 18)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(item.fileName)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(historyPrimaryTitle(item))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                if isAnalyzing {
+                                    Text("分析中…")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.orange.opacity(0.16))
+                                        .foregroundColor(.orange)
+                                        .clipShape(Capsule())
+                                } else if let cat = item.category, !cat.isEmpty {
+                                    Text(cat)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.accentColor.opacity(0.14))
+                                        .foregroundColor(.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                            }
                             Text(historyMetaText(item))
-                                .font(.system(size: 10))
+                                .font(.system(size: 10).monospacedDigit())
                                 .foregroundColor(.secondary)
+                                .lineLimit(1)
                         }
+                        .help(historyHelpText(item))
 
                         Spacer(minLength: 4)
 
@@ -858,6 +891,17 @@ struct ControlPanelView: View {
                         }
                         .buttonStyle(.plain)
                         .help("在访达中定位")
+
+                        Button {
+                            store.reanalyzeHistoryItem(item)
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(isAnalyzing ? .orange : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isAnalyzing)
+                        .help("离线重新分析并更新命名与元数据")
                     }
                     .padding(.vertical, 3)
                 }
@@ -979,6 +1023,48 @@ struct ControlPanelView: View {
                     set: { val in store.setLaunchAtLogin(val) }
                 ))
                 .font(.system(size: 12))
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                Toggle("截屏/录屏后自动离线分析内容", isOn: Binding(
+                    get: { store.config.auto_analyze_capture },
+                    set: { val in store.updateConfig { $0.auto_analyze_capture = val } }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("分析后自动智能重命名文件", isOn: Binding(
+                    get: { store.config.rename_analyzed_files },
+                    set: { val in store.updateConfig { $0.rename_analyzed_files = val } }
+                ))
+                .font(.system(size: 12))
+
+                HStack {
+                    Text("智能命名格式")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.config.naming_style },
+                        set: { val in store.updateConfig { $0.naming_style = val } }
+                    )) {
+                        ForEach(CaptureNamingStyle.allCases) { style in
+                            Text(style.displayName).tag(style.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .frame(width: 140)
+                }
+
+                Button {
+                    store.openBatchOrganizer()
+                } label: {
+                    Label("批量整理已有截图 / 录屏…", systemImage: "wand.and.stars")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .controlSize(.small)
+                .padding(.top, 2)
             }
             .panelCard()
 
@@ -1163,13 +1249,42 @@ struct ControlPanelView: View {
         }
     }
 
-    private func historyMetaText(_ item: HistoryItem) -> String {
-        let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(item.size_bytes), countStyle: .file)
-        if let dur = item.duration_secs {
-            return "时长 \(ControlCenterStore.formatDuration(dur)) · \(sizeStr)"
+    private func historyPrimaryTitle(_ item: HistoryItem) -> String {
+        if let title = item.display_title, !title.isEmpty {
+            return title
         }
-        return sizeStr
+        return item.fileName
     }
+
+    private func historyMetaText(_ item: HistoryItem) -> String {
+        let df = Self.historyDateFormatter
+        let capturedStr = df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)))
+        let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(item.size_bytes), countStyle: .file)
+
+        var parts = [capturedStr]
+        if let cd = item.content_date, !cd.isEmpty {
+            parts.append("内容 \(cd)")
+        }
+        if let dur = item.duration_secs {
+            parts.append(ControlCenterStore.formatDuration(dur))
+        }
+        parts.append(sizeStr)
+        return parts.joined(separator: " · ")
+    }
+
+    private func historyHelpText(_ item: HistoryItem) -> String {
+        if let sum = item.summary, !sum.isEmpty {
+            return "\(item.fileName)\n摘要：\(sum)"
+        }
+        return item.fileName
+    }
+
+    private static let historyDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
 }
 
 private struct PanelCardModifier: ViewModifier {

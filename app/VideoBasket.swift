@@ -3,10 +3,16 @@ import Foundation
 
 struct VideoBasketItem: Identifiable, Codable, Equatable {
     let id: String
-    let sourcePath: String
+    var sourcePath: String
     let kind: String // "screenshot" | "annotated" | "recording"
     var note: String
     let durationSecs: UInt64?
+    var displayTitle: String? = nil
+    var category: String? = nil
+    var contentDate: String? = nil
+    var capturedAt: String? = nil
+    var appName: String? = nil
+    var summary: String? = nil
 
     var fileName: String {
         URL(fileURLWithPath: sourcePath).lastPathComponent
@@ -80,8 +86,19 @@ enum VideoBasketExporter {
             let noteText = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
             let noteSuffix = noteText.isEmpty ? "" : " ｜ 说明：\(noteText)"
 
+            var metaDetails: [String] = []
+            if let cat = item.category, !cat.isEmpty { metaDetails.append("分类：\(cat)") }
+            if let title = item.displayTitle, !title.isEmpty { metaDetails.append("主题：\(title)") }
+            if let cd = item.contentDate, !cd.isEmpty { metaDetails.append("内容日期：\(cd)") }
+            if let ca = item.capturedAt, !ca.isEmpty { metaDetails.append("拍摄时间：\(ca)") }
+            if let app = item.appName, !app.isEmpty { metaDetails.append("来源应用：\(app)") }
+            if let sum = item.summary, !sum.isEmpty { metaDetails.append("摘要：\(sum)") }
+
             mdLines.append("\(index + 1). **[\(tag)]** `\(destName)`\(durationText)\(noteSuffix)")
             mdLines.append("   - 路径：`\(destURL.path)`")
+            if !metaDetails.isEmpty {
+                mdLines.append("   - 离线分析：\(metaDetails.joined(separator: " ｜ "))")
+            }
 
             promptLines.append("\(index + 1). [\(tag)] \(destURL.path)\(durationText)\(noteSuffix)")
 
@@ -95,6 +112,24 @@ enum VideoBasketExporter {
             ]
             if let dur = item.durationSecs {
                 entry["duration_secs"] = dur
+            }
+            if let title = item.displayTitle, !title.isEmpty {
+                entry["display_title"] = title
+            }
+            if let cat = item.category, !cat.isEmpty {
+                entry["category"] = cat
+            }
+            if let cd = item.contentDate, !cd.isEmpty {
+                entry["content_date"] = cd
+            }
+            if let ca = item.capturedAt, !ca.isEmpty {
+                entry["captured_at"] = ca
+            }
+            if let app = item.appName, !app.isEmpty {
+                entry["app_name"] = app
+            }
+            if let sum = item.summary, !sum.isEmpty {
+                entry["summary"] = sum
             }
             manifestEntries.append(entry)
         }

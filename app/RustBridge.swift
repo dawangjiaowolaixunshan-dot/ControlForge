@@ -35,6 +35,9 @@ struct ConfigSnapshot: Codable, Equatable {
     var record_microphone: Bool
     var record_system_audio: Bool
     var show_clicks_in_recording: Bool
+    var auto_analyze_capture: Bool
+    var rename_analyzed_files: Bool
+    var naming_style: String
 
     init(
         screenshot_dir: String,
@@ -42,7 +45,10 @@ struct ConfigSnapshot: Codable, Equatable {
         auto_copy_screenshot: Bool,
         record_microphone: Bool,
         record_system_audio: Bool = false,
-        show_clicks_in_recording: Bool
+        show_clicks_in_recording: Bool,
+        auto_analyze_capture: Bool = true,
+        rename_analyzed_files: Bool = true,
+        naming_style: String = "date_first"
     ) {
         self.screenshot_dir = screenshot_dir
         self.recording_dir = recording_dir
@@ -50,6 +56,9 @@ struct ConfigSnapshot: Codable, Equatable {
         self.record_microphone = record_microphone
         self.record_system_audio = record_system_audio
         self.show_clicks_in_recording = show_clicks_in_recording
+        self.auto_analyze_capture = auto_analyze_capture
+        self.rename_analyzed_files = rename_analyzed_files
+        self.naming_style = naming_style
     }
 
     init(from decoder: Decoder) throws {
@@ -60,6 +69,9 @@ struct ConfigSnapshot: Codable, Equatable {
         record_microphone = try c.decodeIfPresent(Bool.self, forKey: .record_microphone) ?? false
         record_system_audio = try c.decodeIfPresent(Bool.self, forKey: .record_system_audio) ?? false
         show_clicks_in_recording = try c.decodeIfPresent(Bool.self, forKey: .show_clicks_in_recording) ?? false
+        auto_analyze_capture = try c.decodeIfPresent(Bool.self, forKey: .auto_analyze_capture) ?? true
+        rename_analyzed_files = try c.decodeIfPresent(Bool.self, forKey: .rename_analyzed_files) ?? true
+        naming_style = try c.decodeIfPresent(String.self, forKey: .naming_style) ?? "date_first"
     }
 }
 
@@ -71,6 +83,55 @@ struct HistoryItem: Codable, Identifiable, Equatable {
     let created_at_epoch: UInt64
     let size_bytes: UInt64
     let duration_secs: UInt64?
+    let display_title: String?
+    let content_date: String?
+    let category: String?
+    let app_name: String?
+    let summary: String?
+
+    init(
+        id: String,
+        kind: String,
+        mode: String,
+        path: String,
+        created_at_epoch: UInt64,
+        size_bytes: UInt64,
+        duration_secs: UInt64?,
+        display_title: String? = nil,
+        content_date: String? = nil,
+        category: String? = nil,
+        app_name: String? = nil,
+        summary: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.mode = mode
+        self.path = path
+        self.created_at_epoch = created_at_epoch
+        self.size_bytes = size_bytes
+        self.duration_secs = duration_secs
+        self.display_title = display_title
+        self.content_date = content_date
+        self.category = category
+        self.app_name = app_name
+        self.summary = summary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        mode = try c.decode(String.self, forKey: .mode)
+        path = try c.decode(String.self, forKey: .path)
+        created_at_epoch = try c.decode(UInt64.self, forKey: .created_at_epoch)
+        size_bytes = try c.decode(UInt64.self, forKey: .size_bytes)
+        duration_secs = try c.decodeIfPresent(UInt64.self, forKey: .duration_secs)
+        display_title = try c.decodeIfPresent(String.self, forKey: .display_title)
+        content_date = try c.decodeIfPresent(String.self, forKey: .content_date)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        app_name = try c.decodeIfPresent(String.self, forKey: .app_name)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+    }
 
     var fileName: String {
         URL(fileURLWithPath: path).lastPathComponent
@@ -100,6 +161,7 @@ struct GenericActionResponse: Codable {
     let message: String
     let cancelled: Bool?
     let path: String?
+    let mode: String?
     let auto_copy: Bool?
     let forced_kill: Bool?
     let duration_secs: UInt64?
@@ -199,6 +261,7 @@ final class ControlCenterStore: ObservableObject {
     // v0.3.0 零后台代价扩展状态（贴图与 AI 视频素材篮）
     @Published var videoBasket: [VideoBasketItem] = []
     @Published var pinnedCount = 0
+    @Published var analyzingPaths: Set<String> = []
 
     var isBusy: Bool { isScreenshotRunning || isRecordingTransition }
 
@@ -206,11 +269,12 @@ final class ControlCenterStore: ObservableObject {
     var onGlobalFeedback: ((String, ToastKind) -> Void)?
     var onPermissionBlocked: (() -> Void)?
 
-    // 拆分为独立队列：巡检、截屏、录屏、开关互不阻塞
+    // 拆分为独立队列：巡检、截屏、录屏、开关、离线分析互不阻塞
     private let pollQueue = DispatchQueue(label: "com.controlforge.poll", qos: .utility)
     private let screenshotQueue = DispatchQueue(label: "com.controlforge.screenshot", qos: .userInitiated)
     private let recordQueue = DispatchQueue(label: "com.controlforge.record", qos: .userInitiated)
     private let controlQueue = DispatchQueue(label: "com.controlforge.control", qos: .userInitiated)
+    private let analysisQueue = DispatchQueue(label: "com.controlforge.analysis", qos: .utility)
 
     private let regionSelector = RegionSelectionController()
     private let recordingBorder = RecordingBorderOverlay()
@@ -218,6 +282,9 @@ final class ControlCenterStore: ObservableObject {
     @Published var isNativeSystemAudioRecording = false
     private var pinManager: PinnedImageManager?
     private var voiceAnnotator: VoiceAnnotatorController?
+    private var batchOrganizerController: BatchOrganizerController?
+    private var recordingContextTracker: RecordingContextTracker?
+    private var recordingSampleTick = 0
     private var pollTimer: Timer?
     private var toastClearWork: DispatchWorkItem?
     private var statusBadgeClearWork: DispatchWorkItem?
@@ -260,10 +327,20 @@ final class ControlCenterStore: ObservableObject {
 
     private func startPolling() {
         pollTimer?.invalidate()
-        // 空闲时仅 1.5s 跑一次纯内存零进程轻量巡检，录屏中才高频刷新秒表
+        // 空闲时仅 1.5s 跑一次纯内存零进程轻量巡检，录屏中才高频刷新秒表并采样焦点窗口上下文
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.pollTickCount += 1
+            if self.isNativeSystemAudioRecording || self.recorder.isRecording {
+                self.recordingSampleTick += 1
+                if self.recordingSampleTick % 5 == 0, let tracker = self.recordingContextTracker {
+                    self.pollQueue.async {
+                        tracker.sample()
+                    }
+                }
+            } else if self.recordingSampleTick != 0 {
+                self.recordingSampleTick = 0
+            }
             if self.isNativeSystemAudioRecording {
                 self.syncNativeRecordingTick()
                 return
@@ -470,8 +547,11 @@ final class ControlCenterStore: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
+            let ctxBefore = CaptureContextCollector.captureCurrentContext()
             self.screenshotQueue.async {
                 let raw = self.callRustString { cf_take_screenshot(mode) }
+                let ctxAfter = CaptureContextCollector.captureCurrentContext()
+                let chosenCtx = (ctxAfter.appName != nil || ctxAfter.windowTitle != nil) ? ctxAfter : ctxBefore
                 DebugLogger.log("截屏返回: \(raw ?? "nil")")
                 DispatchQueue.main.async {
                     self.isScreenshotRunning = false
@@ -502,6 +582,16 @@ final class ControlCenterStore: ObservableObject {
                             self.flashStatusBarBadge("✓ 已保存")
                             self.showToast("截屏已保存至目标文件夹 ✓", kind: .success, showFloatingHUD: true)
                         }
+                        if self.config.auto_analyze_capture {
+                            self.scheduleCaptureAnalysis(
+                                path: path,
+                                kind: "screenshot",
+                                mode: res.mode ?? "region",
+                                capturedDate: Date(),
+                                context: chosenCtx,
+                                spokenNote: nil
+                            )
+                        }
                     }
                 }
             }
@@ -530,11 +620,19 @@ final class ControlCenterStore: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
+            let tracker = RecordingContextTracker(region: nil)
+            self.recordingContextTracker = tracker
+            self.recordingSampleTick = 0
+            self.pollQueue.async { tracker.sample() }
             self.recordQueue.async {
                 let raw = self.callRustString { cf_start_recording_fullscreen(withMic, showClicks) }
                 DebugLogger.log("全屏录屏返回: \(raw ?? "nil")")
                 DispatchQueue.main.async {
                     self.isRecordingTransition = false
+                    if let raw, let data = raw.data(using: .utf8),
+                       let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data), !res.ok {
+                        self.recordingContextTracker = nil
+                    }
                     self.handleGenericResponse(raw, successKind: .success, showFloatingHUD: true)
                     self.refreshAll()
                 }
@@ -562,6 +660,11 @@ final class ControlCenterStore: ObservableObject {
                     return
                 }
                 self.isRecordingTransition = true
+                let cgRect = CGRect(x: Int(rect.x), y: Int(rect.y), width: Int(rect.width), height: Int(rect.height))
+                let tracker = RecordingContextTracker(region: cgRect)
+                self.recordingContextTracker = tracker
+                self.recordingSampleTick = 0
+                self.pollQueue.async { tracker.sample() }
                 if withSystemAudio {
                     self.startNativeSystemAudioRecording(mode: "region_sysaudio", region: rect, withMic: withMic)
                     return
@@ -573,6 +676,10 @@ final class ControlCenterStore: ObservableObject {
                     DebugLogger.log("选区录屏返回: \(raw ?? "nil")")
                     DispatchQueue.main.async {
                         self.isRecordingTransition = false
+                        if let raw, let data = raw.data(using: .utf8),
+                           let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data), !res.ok {
+                            self.recordingContextTracker = nil
+                        }
                         self.handleGenericResponse(raw, successKind: .success, showFloatingHUD: true)
                         self.refreshAll()
                     }
@@ -585,6 +692,14 @@ final class ControlCenterStore: ObservableObject {
         let dir = config.recording_dir.isEmpty
             ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path
             : config.recording_dir
+
+        if recordingContextTracker == nil {
+            let cgRect = region.map { CGRect(x: Int($0.x), y: Int($0.y), width: Int($0.width), height: Int($0.height)) }
+            let tracker = RecordingContextTracker(region: cgRect)
+            recordingContextTracker = tracker
+            recordingSampleTick = 0
+            pollQueue.async { tracker.sample() }
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
@@ -628,6 +743,7 @@ final class ControlCenterStore: ObservableObject {
                     await MainActor.run {
                         self.isRecordingTransition = false
                         self.isNativeSystemAudioRecording = false
+                        self.recordingContextTracker = nil
                         self.recordingBorder.hide()
                         self.showToast("启动系统内录失败：\(error.localizedDescription)", kind: .error, duration: 4.5, showFloatingHUD: true)
                         DebugLogger.log("系统内录失败: \(error.localizedDescription)")
@@ -642,6 +758,11 @@ final class ControlCenterStore: ObservableObject {
         guard !isRecordingTransition else { return }
         isRecordingTransition = true
         recordingBorder.hide()
+
+        let finalContext = recordingContextTracker?.finish()
+        recordingContextTracker = nil
+        recordingSampleTick = 0
+        let recModeSnapshot = recorder.mode
 
         if isNativeSystemAudioRecording {
             recorder = RecorderSnapshot(
@@ -679,19 +800,29 @@ final class ControlCenterStore: ObservableObject {
                         external_capture_count: self.recorder.external_capture_count
                     )
                     if let path = outcome.path {
+                        self.flashStatusBarBadge("✓ 已存盘")
+                        self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, showFloatingHUD: true)
                         self.registerExternalCapture(
                             kind: "recording",
                             mode: outcome.mode,
                             path: path,
                             durationSecs: Int64(outcome.durationSecs)
-                        )
-                        self.flashStatusBarBadge("✓ 已存盘")
-                        self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, showFloatingHUD: true)
+                        ) { [weak self] in
+                            guard let self, self.config.auto_analyze_capture else { return }
+                            self.scheduleCaptureAnalysis(
+                                path: path,
+                                kind: "recording",
+                                mode: outcome.mode,
+                                capturedDate: Date(),
+                                context: finalContext,
+                                spokenNote: nil
+                            )
+                        }
                     } else {
                         self.showToast("内录已停止（录制时间过短，未生成文件）", kind: .warning, duration: 3.6, showFloatingHUD: true)
+                        self.refreshAll()
                     }
                     self.onStatusBarNeedUpdate?()
-                    self.refreshAll()
                 }
             }
             return
@@ -713,6 +844,16 @@ final class ControlCenterStore: ObservableObject {
                             duration: 3.6,
                             showFloatingHUD: true
                         )
+                        if let path = res.path, self.config.auto_analyze_capture {
+                            self.scheduleCaptureAnalysis(
+                                path: path,
+                                kind: "recording",
+                                mode: recModeSnapshot.isEmpty ? "fullscreen" : recModeSnapshot,
+                                capturedDate: Date(),
+                                context: finalContext,
+                                spokenNote: nil
+                            )
+                        }
                     } else {
                         self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
                     }
@@ -725,6 +866,8 @@ final class ControlCenterStore: ObservableObject {
     func emergencyResetRecording() {
         DebugLogger.log("请求急救复位")
         recordingBorder.hide()
+        recordingContextTracker = nil
+        recordingSampleTick = 0
         if isNativeSystemAudioRecording {
             systemAudioRecorder.forceAbort()
             isNativeSystemAudioRecording = false
@@ -966,8 +1109,11 @@ final class ControlCenterStore: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
+            let ctxBefore = CaptureContextCollector.captureCurrentContext()
             self.screenshotQueue.async {
                 let raw = self.callRustString { cf_take_temp_region_screenshot() }
+                let ctxAfter = CaptureContextCollector.captureCurrentContext()
+                let chosenCtx = (ctxAfter.appName != nil || ctxAfter.windowTitle != nil) ? ctxAfter : ctxBefore
                 DispatchQueue.main.async {
                     self.isScreenshotRunning = false
                     guard let raw, let data = raw.data(using: .utf8),
@@ -982,7 +1128,7 @@ final class ControlCenterStore: ObservableObject {
                     if res.cancelled == true { return }
                     guard let tempPath = res.path else { return }
 
-                    self.openVoiceAnnotator(imagePath: tempPath, deleteSourceAfterClose: true)
+                    self.openVoiceAnnotator(imagePath: tempPath, deleteSourceAfterClose: true, initialContext: chosenCtx)
                 }
             }
         }
@@ -994,10 +1140,10 @@ final class ControlCenterStore: ObservableObject {
             return
         }
         dismissPanel()
-        openVoiceAnnotator(imagePath: path, deleteSourceAfterClose: false)
+        openVoiceAnnotator(imagePath: path, deleteSourceAfterClose: false, initialContext: nil)
     }
 
-    private func openVoiceAnnotator(imagePath: String, deleteSourceAfterClose: Bool) {
+    private func openVoiceAnnotator(imagePath: String, deleteSourceAfterClose: Bool, initialContext: CaptureContext? = nil) {
         let saveDir = config.screenshot_dir.isEmpty
             ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path
             : config.screenshot_dir
@@ -1013,7 +1159,6 @@ final class ControlCenterStore: ObservableObject {
                 deleteSourceAfterClose: deleteSourceAfterClose
             ) { [weak self] savedPath, note, shouldPin, addToBasket in
                 guard let self else { return }
-                self.registerExternalCapture(kind: "screenshot", mode: "voice_annotated", path: savedPath)
                 if shouldPin {
                     self.pinImage(path: savedPath)
                 }
@@ -1025,11 +1170,28 @@ final class ControlCenterStore: ObservableObject {
                     ? "口播批注图已保存复制，并已加入 AI Agent 素材篮 ✓"
                     : (shouldPin ? "口播批注图已保存、复制并钉在屏幕上 ✓" : "口播批注图已保存并复制到剪贴板 ✓")
                 self.showToast(tip, kind: .success, duration: 3.4, showFloatingHUD: true)
+                self.registerExternalCapture(kind: "screenshot", mode: "voice_annotated", path: savedPath) { [weak self] in
+                    guard let self, self.config.auto_analyze_capture else { return }
+                    self.scheduleCaptureAnalysis(
+                        path: savedPath,
+                        kind: "screenshot",
+                        mode: "voice_annotated",
+                        capturedDate: Date(),
+                        context: initialContext,
+                        spokenNote: note
+                    )
+                }
             }
         }
     }
 
-    private func registerExternalCapture(kind: String, mode: String, path: String, durationSecs: Int64 = -1) {
+    private func registerExternalCapture(
+        kind: String,
+        mode: String,
+        path: String,
+        durationSecs: Int64 = -1,
+        completion: (() -> Void)? = nil
+    ) {
         controlQueue.async { [weak self] in
             guard let self else { return }
             _ = kind.withCString { kPtr in
@@ -1041,7 +1203,195 @@ final class ControlCenterStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.refreshAll()
+                completion?()
             }
+        }
+    }
+
+    // MARK: - 纯离线智能分析命名与批量整理
+
+    func reanalyzeHistoryItem(_ item: HistoryItem) {
+        guard FileManager.default.fileExists(atPath: item.path) else {
+            showToast("原文件已不存在，无法重新分析", kind: .error)
+            return
+        }
+        scheduleCaptureAnalysis(
+            path: item.path,
+            kind: item.kind,
+            mode: item.mode,
+            capturedDate: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)),
+            context: nil,
+            spokenNote: nil,
+            showResultToast: true
+        )
+    }
+
+    func openBatchOrganizer() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.batchOrganizerController == nil {
+                self.batchOrganizerController = BatchOrganizerController()
+            }
+            let defaultDir = self.config.screenshot_dir.isEmpty
+                ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path
+                : self.config.screenshot_dir
+            let style = CaptureNamingStyle.from(self.config.naming_style)
+
+            self.batchOrganizerController?.show(
+                initialDirectory: defaultDir,
+                namingStyle: style,
+                onBatchApplied: { [weak self] pairs, metaMap in
+                    guard let self else { return }
+                    self.syncBatchChanges(pairs: pairs, metaMap: metaMap, isUndo: false)
+                },
+                onBatchUndone: { [weak self] restoredPairs in
+                    guard let self else { return }
+                    self.syncBatchChanges(pairs: restoredPairs, metaMap: [:], isUndo: true)
+                },
+                onClose: { [weak self] in
+                    self?.batchOrganizerController = nil
+                }
+            )
+        }
+    }
+
+    private func syncBatchChanges(pairs: [BatchRenamePair], metaMap: [String: CaptureAnalysisResult], isUndo: Bool) {
+        for pair in pairs {
+            let fromPath = isUndo ? pair.newPath : pair.oldPath
+            let toPath = isUndo ? pair.oldPath : pair.newPath
+            if let idx = videoBasket.firstIndex(where: { $0.sourcePath == fromPath }) {
+                videoBasket[idx].sourcePath = toPath
+                if let res = metaMap[pair.oldPath] {
+                    applyMetadata(res, toBasketIndex: idx)
+                }
+            }
+        }
+        analysisQueue.async { [weak self] in
+            guard let self else { return }
+            for pair in pairs {
+                let fromPath = isUndo ? pair.newPath : pair.oldPath
+                let toPath = isUndo ? pair.oldPath : pair.newPath
+                self.updateRustCaptureMetadata(oldPath: fromPath, newPath: toPath, result: metaMap[pair.oldPath])
+            }
+            DispatchQueue.main.async {
+                self.refreshAll()
+            }
+        }
+    }
+
+    private func scheduleCaptureAnalysis(
+        path: String,
+        kind: String,
+        mode: String,
+        capturedDate: Date,
+        context: CaptureContext?,
+        spokenNote: String?,
+        showResultToast: Bool = false
+    ) {
+        guard !analyzingPaths.contains(path) else { return }
+        analyzingPaths.insert(path)
+
+        let shouldRename = config.rename_analyzed_files
+        let namingStyle = CaptureNamingStyle.from(config.naming_style)
+
+        analysisQueue.async { [weak self] in
+            guard let self else { return }
+            let sourceURL = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: path) else {
+                DispatchQueue.main.async {
+                    self.analyzingPaths.remove(path)
+                }
+                return
+            }
+
+            let sourceKind = CaptureSourceKind.infer(fromFileURL: sourceURL, kindHint: kind, modeHint: mode)
+            let result = CaptureAnalyzer.analyzeFile(
+                at: sourceURL,
+                kindHint: kind,
+                modeHint: mode,
+                capturedDate: capturedDate,
+                context: context,
+                spokenNote: spokenNote
+            )
+
+            var finalURL = sourceURL
+            if shouldRename && result.shouldRename {
+                let targetName = CaptureNameFormatter.suggestedFileName(
+                    for: result,
+                    originalURL: sourceURL,
+                    style: namingStyle,
+                    sourceKind: sourceKind
+                )
+                if let movedURL = CaptureFileOperations.safeRenameFile(at: sourceURL, toFileName: targetName) {
+                    finalURL = movedURL
+                }
+            }
+
+            CaptureFileOperations.writeSpotlightComment(for: finalURL, result: result)
+            let newPathOpt = finalURL.path != path ? finalURL.path : nil
+            self.updateRustCaptureMetadata(oldPath: path, newPath: newPathOpt, result: result)
+            DebugLogger.log("离线分析完成: \(path) -> \(finalURL.lastPathComponent), 分类=\(result.category), 置信=\(String(format: "%.2f", result.confidence))")
+
+            DispatchQueue.main.async {
+                self.analyzingPaths.remove(path)
+                if let idx = self.videoBasket.firstIndex(where: { $0.sourcePath == path }) {
+                    self.videoBasket[idx].sourcePath = finalURL.path
+                    self.applyMetadata(result, toBasketIndex: idx)
+                }
+                self.refreshAll()
+                if showResultToast {
+                    let label = result.displayTitle.isEmpty ? finalURL.lastPathComponent : result.displayTitle
+                    self.showToast("已离线识别为「\(result.category)」：\(label)", kind: .success, duration: 3.0)
+                }
+            }
+        }
+    }
+
+    private func applyMetadata(_ result: CaptureAnalysisResult, toBasketIndex idx: Int) {
+        guard idx < videoBasket.count else { return }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        videoBasket[idx].displayTitle = result.displayTitle.isEmpty ? nil : result.displayTitle
+        videoBasket[idx].category = result.category.isEmpty ? nil : result.category
+        videoBasket[idx].contentDate = result.contentDate
+        videoBasket[idx].capturedAt = df.string(from: result.capturedDate)
+        videoBasket[idx].appName = result.appName
+        videoBasket[idx].summary = result.summary.isEmpty ? nil : result.summary
+    }
+
+    private func updateRustCaptureMetadata(oldPath: String, newPath: String?, result: CaptureAnalysisResult?) {
+        let title = (result?.displayTitle.isEmpty == false) ? result?.displayTitle : nil
+        let contentDate = result?.contentDate
+        let category = (result?.category.isEmpty == false) ? result?.category : nil
+        let appName = result?.appName
+        let summary = (result?.summary.isEmpty == false) ? result?.summary : nil
+
+        _ = withOptionalCString(oldPath) { oldPtr in
+            withOptionalCString(newPath) { newPtr in
+                withOptionalCString(title) { titlePtr in
+                    withOptionalCString(contentDate) { datePtr in
+                        withOptionalCString(category) { catPtr in
+                            withOptionalCString(appName) { appPtr in
+                                withOptionalCString(summary) { sumPtr in
+                                    self.callRustString {
+                                        cf_update_capture_metadata(oldPtr, newPtr, titlePtr, datePtr, catPtr, appPtr, sumPtr)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+        guard let value else {
+            return body(nil)
+        }
+        return value.withCString { ptr in
+            body(ptr)
         }
     }
 
@@ -1078,16 +1428,48 @@ final class ControlCenterStore: ObservableObject {
             showToast("已从 AI Agent 素材篮移除", kind: .info)
         } else {
             let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
-            addBasketItem(path: item.path, kind: kind, note: "", durationSecs: item.duration_secs)
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "yyyy-MM-dd HH:mm"
+            let capturedAtStr = df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)))
+            addBasketItem(
+                path: item.path,
+                kind: kind,
+                note: "",
+                durationSecs: item.duration_secs,
+                displayTitle: item.display_title,
+                category: item.category,
+                contentDate: item.content_date,
+                capturedAt: capturedAtStr,
+                appName: item.app_name,
+                summary: item.summary
+            )
             showToast("已加入 AI Agent 素材篮（共 \(videoBasket.count) 项）", kind: .success)
         }
     }
 
-    func addBasketItem(path: String, kind: String, note: String, durationSecs: UInt64?) {
+    func addBasketItem(
+        path: String,
+        kind: String,
+        note: String,
+        durationSecs: UInt64?,
+        displayTitle: String? = nil,
+        category: String? = nil,
+        contentDate: String? = nil,
+        capturedAt: String? = nil,
+        appName: String? = nil,
+        summary: String? = nil
+    ) {
         if let idx = videoBasket.firstIndex(where: { $0.sourcePath == path }) {
             if !note.isEmpty {
                 videoBasket[idx].note = note
             }
+            if let displayTitle { videoBasket[idx].displayTitle = displayTitle }
+            if let category { videoBasket[idx].category = category }
+            if let contentDate { videoBasket[idx].contentDate = contentDate }
+            if let capturedAt { videoBasket[idx].capturedAt = capturedAt }
+            if let appName { videoBasket[idx].appName = appName }
+            if let summary { videoBasket[idx].summary = summary }
             return
         }
         videoBasket.append(
@@ -1096,7 +1478,13 @@ final class ControlCenterStore: ObservableObject {
                 sourcePath: path,
                 kind: kind,
                 note: note,
-                durationSecs: durationSecs
+                durationSecs: durationSecs,
+                displayTitle: displayTitle,
+                category: category,
+                contentDate: contentDate,
+                capturedAt: capturedAt,
+                appName: appName,
+                summary: summary
             )
         )
     }

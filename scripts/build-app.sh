@@ -44,11 +44,14 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     -framework CoreMedia \
     -framework ScreenCaptureKit \
     -framework Vision \
+    -framework NaturalLanguage \
     -framework Speech \
     -framework AVFoundation \
     app/SystemHardware.swift \
     app/RegionSelector.swift \
     app/OcrAndPin.swift \
+    app/CaptureAnalyzer.swift \
+    app/BatchOrganizerWindow.swift \
     app/VoiceAnnotator.swift \
     app/VideoBasket.swift \
     app/SystemAudioRecorder.swift \
