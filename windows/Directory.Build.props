@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <UseWPF>true</UseWPF>
+    <Platforms>AnyCPU;x64</Platforms>
+    <Prefer32Bit>false</Prefer32Bit>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+
+    <!-- controlforge_core.dll 集中探测路径（优先 x86_64-pc-windows-msvc release，回退默认 release） -->
+    <_ControlForgeDllMsvc>$(MSBuildThisFileDirectory)..\target\x86_64-pc-windows-msvc\release\controlforge_core.dll</_ControlForgeDllMsvc>
+    <_ControlForgeDllDefault>$(MSBuildThisFileDirectory)..\target\release\controlforge_core.dll</_ControlForgeDllDefault>
+    <ControlForgeCoreDllPath Condition="Exists('$(_ControlForgeDllMsvc)')">$(_ControlForgeDllMsvc)</ControlForgeCoreDllPath>
+    <ControlForgeCoreDllPath Condition="'$(ControlForgeCoreDllPath)' == '' and Exists('$(_ControlForgeDllDefault)')">$(_ControlForgeDllDefault)</ControlForgeCoreDllPath>
+  </PropertyGroup>
+</Project>

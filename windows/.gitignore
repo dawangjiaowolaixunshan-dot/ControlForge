@@ -1,0 +1,7 @@
+# .NET / Visual Studio 构建产物与本地缓存
+bin/
+obj/
+.vs/
+TestResults/
+*.user
+*.suo

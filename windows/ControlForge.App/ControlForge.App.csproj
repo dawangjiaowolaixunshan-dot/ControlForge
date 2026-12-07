@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RootNamespace>ControlForge.App</RootNamespace>
+    <AssemblyName>ControlForge</AssemblyName>
+  </PropertyGroup>
+
+  <Target Name="CopyControlForgeCoreDllOnBuild"
+          AfterTargets="Build"
+          Condition="'$(ControlForgeCoreDllPath)' != '' and Exists('$(ControlForgeCoreDllPath)')">
+    <Copy SourceFiles="$(ControlForgeCoreDllPath)"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyControlForgeCoreDllOnPublish"
+          AfterTargets="Publish"
+          Condition="'$(ControlForgeCoreDllPath)' != '' and Exists('$(ControlForgeCoreDllPath)') and '$(PublishDir)' != ''">
+    <Copy SourceFiles="$(ControlForgeCoreDllPath)"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>
