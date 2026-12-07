@@ -1786,8 +1786,11 @@ enum CaptureNameFormatter {
         }
 
         let cleanCat = sanitizeTitle(result.category, maxLength: 8)
+        let redundantKindCategory = (style == .kindFirst) && (
+            cleanCat == sourceKind.kindPrefix || cleanCat == sourceKind.defaultCategory
+        )
         let catSegment: String
-        if cleanCat.isEmpty || cleanTitle.hasPrefix(cleanCat) {
+        if cleanCat.isEmpty || cleanTitle.hasPrefix(cleanCat) || redundantKindCategory {
             catSegment = ""
         } else {
             catSegment = cleanCat
