@@ -591,3 +591,8 @@ Windows `Windows.Media.Ocr` 输出每个单词/行的像素包围盒（左上角
 | **3** | **Rust 分析核心的双端切换节奏** | A. **第一期仅 Windows 端调用 Rust `analyzer.rs`，macOS 保留 Swift 分析器**<br>B. 第一期同步修改 macOS `CaptureAnalyzer.swift` 切换调用 Rust | **推荐 A（渐进切换）**：严格恪守第一期对 macOS 构建“零破坏”底线，同时集中精力验证 Windows 管线；待 Windows 规则完全对齐后再在独立 PR 中切换 macOS 端 |
 | **4** | **第一期面板是否顺带接入极轻量系统开关** | A. **严格聚焦截屏/录屏/分析/整理/素材篮（零硬件开关）**<br>B. 第一期顺带接入“防息屏 + 深色模式”两个纯 Win32 轻量开关 | **推荐 A（或可协商 B）**：按一二期边界先集中打穿核心媒体与归档链路；若希望首版控台更像完整桌面控制台，仅“防息屏（`SetThreadExecutionState`）”和“深色模式”两项代码极轻且无硬件兼容坑，工作量仅增 `0.5` 人日 |
 | **5** | **Windows 系统最低版本下限** | A. **Windows 10 2004（Build 19041）+ 及 Windows 11**<br>B. 仅支持 Windows 11 | **推荐 A（Win10 2004+）**：国内大量办公主力机仍为 Windows 10，19041+ 已稳定具备 `WGC` 与 `WDA_EXCLUDEFROMCAPTURE`，只须在文档中明确告知 Win10 录屏时系统自带黄色隐私边框无法隐藏即可 |
+
+### 9.1 拍板确认记录
+
+- **已确认全部采用推荐项**：**1-C（双包齐发） / 2-A（单路立体声实时混音） / 3-A（第一期仅 Windows 端调用 Rust 分析引擎，macOS 保留 Swift 实现） / 4-A（第一期聚焦截屏/录屏/分析/整理/素材篮，暂不接硬件开关） / 5-A（最低支持 Windows 10 2004 Build 19041+）**。
+- **工程微调备注**：`controlforge_core.dll` 在 CI 及本地构建后向输出目录拷贝的步骤，将在 M2/M5 施工时写入 `ControlForge.App.csproj` 与 `ControlForge.Core.Tests.csproj` 的 MSBuild 目标，保证 `dotnet build` / `dotnet test` / `dotnet publish` 均可自动就位动态库。
