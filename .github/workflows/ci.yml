@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
@@ -30,3 +31,59 @@ jobs:
           ./scripts/build-app.sh
           ls -lh target/控台.app/Contents/MacOS/ControlForge
           codesign --verify --strict target/控台.app
+
+  build-and-test-windows-core:
+    name: Build & Test Rust Core (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Check toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run Rust core unit tests
+        run: cargo test --verbose --target x86_64-pc-windows-msvc
+
+      - name: Build release dynamic library
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $artifacts = @(
+            'target/x86_64-pc-windows-msvc/release/controlforge_core.dll',
+            'target/x86_64-pc-windows-msvc/release/controlforge_core.dll.lib'
+          )
+          foreach ($path in $artifacts) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              Write-Error "Missing expected artifact: $path"
+              exit 1
+            }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -le 0) {
+              Write-Error "Artifact is empty (0 bytes): $path"
+              exit 1
+            }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            Write-Output "$($item.FullName) | Size: $($item.Length) bytes | SHA256: $hash"
+          }
+
+      - name: Upload Windows Rust core artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: controlforge-core-win-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/controlforge_core.dll
+            target/x86_64-pc-windows-msvc/release/controlforge_core.dll.lib
+            include/controlforge_core.h
+          retention-days: 7
+          if-no-files-found: error
