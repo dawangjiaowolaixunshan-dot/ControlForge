@@ -217,6 +217,31 @@ public partial class ControlPanelWindow : Window
         _feedbackHud.ShowMessage(ok ? "已清空最近记录" : "清空失败", _store.StatusMessage, !ok);
     }
 
+    private void OnCopyHistoryItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string path })
+        {
+            return;
+        }
+
+        bool ok = _store.CopyHistoryImageToClipboard(path);
+        _feedbackHud.ShowMessage(ok ? "已复制到剪贴板" : "复制失败", _store.StatusMessage, !ok);
+    }
+
+    private void OnOpenHistoryItemInExplorerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string path })
+        {
+            return;
+        }
+
+        bool ok = _store.OpenInExplorer(path);
+        if (!ok)
+        {
+            _feedbackHud.ShowMessage("定位文件失败", _store.StatusMessage, isError: true);
+        }
+    }
+
     private void OnSaveDirectoriesClick(object sender, RoutedEventArgs e)
     {
         string shotDir = ScreenshotDirBox.Text.Trim();

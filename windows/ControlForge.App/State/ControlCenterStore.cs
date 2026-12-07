@@ -1,7 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.CompilerServices;
+using System.Windows.Media.Imaging;
 using ControlForge.App.Bridge;
+using ControlForge.App.Services;
 
 namespace ControlForge.App.State;
 
@@ -216,6 +220,92 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
     public void SetStatus(string message)
     {
         StatusMessage = message;
+    }
+
+    public bool CopyHistoryImageToClipboard(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            StatusMessage = "图片文件不存在，无法复制到剪贴板";
+            return false;
+        }
+
+        try
+        {
+            byte[] fileBytes = File.ReadAllBytes(path);
+            using var stream = new MemoryStream(fileBytes, writable: false);
+            var decoder = BitmapDecoder.Create(
+                stream,
+                BitmapCreateOptions.PreservePixelFormat,
+                BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0)
+            {
+                StatusMessage = "无法解析图片内容";
+                return false;
+            }
+
+            BitmapSource frame = decoder.Frames[0];
+            if (frame.CanFreeze && !frame.IsFrozen)
+            {
+                frame.Freeze();
+            }
+
+            byte[] pngBytes = string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase)
+                ? fileBytes
+                : ScreenshotService.EncodePngBytes(frame);
+
+            bool ok = ScreenshotService.CopyImageToClipboard(frame, pngBytes);
+            StatusMessage = ok
+                ? $"已复制图片到剪贴板 · {Path.GetFileName(path)}"
+                : "写入剪贴板失败，请稍后重试";
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"复制图片失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    public bool OpenInExplorer(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            StatusMessage = "文件路径为空";
+            return false;
+        }
+
+        try
+        {
+            if (File.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+                {
+                    UseShellExecute = true
+                });
+                StatusMessage = $"已在资源管理器中定位 · {Path.GetFileName(path)}";
+                return true;
+            }
+
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"")
+                {
+                    UseShellExecute = true
+                });
+                StatusMessage = "原文件已移动或删除，已打开所在目录";
+                return true;
+            }
+
+            StatusMessage = "目标文件与所在目录均不存在";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"打开资源管理器失败：{ex.Message}";
+            return false;
+        }
     }
 
     private void SyncHistory(List<CaptureRecord>? items)

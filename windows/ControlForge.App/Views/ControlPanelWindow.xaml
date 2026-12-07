@@ -92,6 +92,35 @@
             <Setter Property="Margin" Value="0,3" />
             <Setter Property="Cursor" Value="Hand" />
         </Style>
+
+        <Style x:Key="MiniRowButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1CFFFFFF" />
+            <Setter Property="Foreground" Value="#CBD5E1" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3438BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#5038BDF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Border x:Name="RootCard"
@@ -308,11 +337,32 @@
                                                                    FontSize="10" />
                                                     </Border>
                                                 </Grid>
-                                                <TextBlock Grid.Row="1"
-                                                           Margin="0,4,0,0"
-                                                           Text="{Binding FormattedDetail}"
-                                                           Foreground="#94A3B8"
-                                                           FontSize="10.5" />
+                                                <Grid Grid.Row="1" Margin="0,4,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding FormattedDetail}"
+                                                               Foreground="#94A3B8"
+                                                               FontSize="10.5"
+                                                               VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,0,0">
+                                                        <Button Content="复制"
+                                                                Tag="{Binding Path}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Margin="0,0,4,0"
+                                                                Visibility="{Binding IsImageRecord, Converter={StaticResource BoolToVis}}"
+                                                                Click="OnCopyHistoryItemClick"
+                                                                ToolTip="复制此图片到剪贴板" />
+                                                        <Button Content="定位"
+                                                                Tag="{Binding Path}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Click="OnOpenHistoryItemInExplorerClick"
+                                                                ToolTip="在资源管理器中选中文件" />
+                                                    </StackPanel>
+                                                </Grid>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>

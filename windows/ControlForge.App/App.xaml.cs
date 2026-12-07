@@ -19,8 +19,10 @@ public partial class App : Application
     private ControlCenterStore? _store;
     private TrayService? _trayService;
     private HotKeyService? _hotKeyService;
+    private ScreenshotService? _screenshotService;
     private FeedbackHudWindow? _feedbackHud;
     private ControlPanelWindow? _controlPanel;
+    private bool _isCapturingScreenshot;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -47,6 +49,7 @@ public partial class App : Application
 
             _feedbackHud = new FeedbackHudWindow();
             _hotKeyService = new HotKeyService();
+            _screenshotService = new ScreenshotService(_store);
             _controlPanel = new ControlPanelWindow(_store, _hotKeyService, _feedbackHud);
             _trayService = new TrayService();
 
@@ -103,8 +106,7 @@ public partial class App : Application
         if (_controlPanel is not null)
         {
             _controlPanel.ActionTriggered += HandleAction;
-            _controlPanel.WindowScreenshotRequested += () =>
-                ShowStageHint("窗口截屏", "将在 M3 阶段接入窗口阴影剔除与极速落盘");
+            _controlPanel.WindowScreenshotRequested += () => _ = ExecuteScreenshotAsync("window");
         }
     }
 
@@ -117,11 +119,11 @@ public partial class App : Application
                 break;
 
             case HotKeyAction.ScreenshotRegion:
-                ShowStageHint("选区截屏", "将在 M3 阶段接入跨多屏异 DPI 选区蒙版与极速截屏");
+                _ = ExecuteScreenshotAsync("region");
                 break;
 
             case HotKeyAction.ScreenshotFullscreen:
-                ShowStageHint("全屏截屏", "将在 M3 阶段接入 DXGI/WGC 极速全屏截屏");
+                _ = ExecuteScreenshotAsync("fullscreen");
                 break;
 
             case HotKeyAction.ToggleRecordFullscreen:
@@ -146,6 +148,61 @@ public partial class App : Application
             case HotKeyAction.VoiceAnnotateRegion:
                 ShowStageHint("口播批注截屏（预留）", "口播批注功能将在第二期版本提供");
                 break;
+        }
+    }
+
+    private async Task ExecuteScreenshotAsync(string mode)
+    {
+        if (_isCapturingScreenshot || _screenshotService is null || _store is null)
+        {
+            return;
+        }
+
+        _isCapturingScreenshot = true;
+        try
+        {
+            if (_controlPanel?.IsVisible == true)
+            {
+                _controlPanel.HidePanel();
+                await Task.Delay(80);
+            }
+
+            ScreenshotCaptureResult result = mode switch
+            {
+                "fullscreen" => await _screenshotService.CaptureFullscreenAsync(),
+                "window" => await _screenshotService.CaptureWindowAsync(),
+                _ => await _screenshotService.CaptureRegionAsync()
+            };
+
+            if (result.Cancelled)
+            {
+                _store.SetStatus(result.Message);
+                return;
+            }
+
+            if (!result.Ok || string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                _store.SetStatus(result.Message);
+                _feedbackHud?.ShowMessage("截屏失败", result.Message, isError: true);
+                return;
+            }
+
+            _ = _store.RegisterCaptureRecord("screenshot", mode, result.FilePath);
+
+            string clipText = result.CopiedToClipboard ? "，已复制剪贴板" : string.Empty;
+            string hudTitle = $"截屏已保存（{result.Width}×{result.Height}{clipText}）";
+            string fileName = Path.GetFileName(result.FilePath);
+            _store.SetStatus($"{hudTitle} · {fileName}");
+            _feedbackHud?.ShowMessage(hudTitle, fileName);
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"截屏出错：{ex.Message}");
+            _feedbackHud?.ShowMessage("截屏异常", ex.Message, isError: true);
+        }
+        finally
+        {
+            _isCapturingScreenshot = false;
         }
     }
 

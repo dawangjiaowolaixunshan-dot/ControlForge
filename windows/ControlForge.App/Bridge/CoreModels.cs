@@ -132,6 +132,30 @@ public sealed record CaptureRecord
     public bool HasContentDate => !string.IsNullOrWhiteSpace(ContentDate);
 
     [JsonIgnore]
+    public bool IsImageRecord
+    {
+        get
+        {
+            if (string.Equals(Kind, "screenshot", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(Path))
+            {
+                return false;
+            }
+
+            string ext = System.IO.Path.GetExtension(Path);
+            return ext.Equals(".png", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".webp", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [JsonIgnore]
     public string FormattedTime
     {
         get
