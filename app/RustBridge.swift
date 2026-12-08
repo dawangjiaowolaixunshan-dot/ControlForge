@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import CoreMedia
 import Foundation
 import ImageIO
 import SwiftUI
@@ -163,6 +165,8 @@ final class ControlCenterStore: ObservableObject {
     var onPermissionBlocked: (() -> Void)?
     var onQuickCaptureBar: ((String) -> Void)?
     var onQuickCaptureBarUpdate: ((String, [SensitiveBox], [DetectedQRCode]) -> Void)?
+    var onQuickVideoBar: ((String, UInt64) -> Void)?
+    var onVideoPathRenamed: ((String, String) -> Void)?
 
     private let pollQueue = DispatchQueue(label: "com.controlforge.poll", qos: .utility)
     private let shotQueue = DispatchQueue(label: "com.controlforge.screenshot", qos: .userInitiated)
@@ -178,6 +182,7 @@ final class ControlCenterStore: ObservableObject {
     private var pinManager: PinnedImageManager?
     private var voiceAnnotator: VoiceAnnotatorController?
     private var batchOrganizer: BatchOrganizerController?
+    private var videoStudio: VideoStudioController?
     private var recordingTracker: RecordingContextTracker?
     private var pollTimer: Timer?
     private var isPanelVisible = false
@@ -832,11 +837,13 @@ final class ControlCenterStore: ObservableObject {
         Task {
             do {
                 let savedPath = try await self.replayBuffer.saveLastReplay(to: dir)
+                let dur = await Self.readVideoDurationSecs(at: savedPath)
                 await MainActor.run {
                     self.isReplaySaving = false
                     self.flashBadge("✓ 已捞回")
                     self.showToast("已捞回过去 20 秒视频并保存 ✓", kind: .success, duration: 3.4, hud: true)
-                    self.registerExternal(kind: "recording", mode: "replay_20s", path: savedPath) { [weak self] in
+                    self.onQuickVideoBar?(savedPath, dur)
+                    self.registerExternal(kind: "recording", mode: "replay_20s", path: savedPath, durationSecs: dur > 0 ? Int64(dur) : -1) { [weak self] in
                         if self?.config.auto_analyze_capture == true {
                             self?.scheduleAnalysis(path: savedPath, kind: "recording", mode: "replay_20s", date: Date(), ctx: ctx, note: nil)
                         }
@@ -870,6 +877,105 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
+    private static func readVideoDurationSecs(at path: String) async -> UInt64 {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        guard let dur = try? await asset.load(.duration) else { return 0 }
+        let secs = CMTimeGetSeconds(dur)
+        guard secs.isFinite, secs > 0 else { return 0 }
+        return UInt64(secs.rounded())
+    }
+
+    func openVideoStudio(path: String, dismissPanel: @escaping () -> Void = {}) {
+        let target = resolveCurrentPath(path)
+        guard FileManager.default.fileExists(atPath: target) else {
+            showToast("原视频文件已不存在", kind: .error, hud: true)
+            return
+        }
+        dismissPanel()
+        let dir = recordingDirPath()
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.videoStudio == nil { self.videoStudio = VideoStudioController() }
+            self.videoStudio?.open(videoPath: target, saveDirectory: dir) { [weak self] savedPath, isGIF, addToBasket in
+                guard let self else { return }
+                _ = VideoStudioExporter.copyFileURLToPasteboard(path: savedPath)
+                if isGIF {
+                    if addToBasket {
+                        self.addBasketItem(path: savedPath, kind: "screenshot", note: "", durationSecs: nil)
+                    }
+                    self.flashBadge("✓ 已导GIF")
+                    self.showToast("已导出高清 GIF 并复制文件 ✓", kind: .success, duration: 3.4, hud: true)
+                    self.onQuickCaptureBar?(savedPath)
+                    self.registerExternal(kind: "screenshot", mode: "gif", path: savedPath) { [weak self] in
+                        if self?.config.auto_analyze_capture == true {
+                            self?.scheduleAnalysis(path: savedPath, kind: "screenshot", mode: "gif", date: Date(), ctx: nil, note: nil)
+                        }
+                    }
+                } else {
+                    Task {
+                        let dur = await Self.readVideoDurationSecs(at: savedPath)
+                        await MainActor.run {
+                            if addToBasket {
+                                self.addBasketItem(path: savedPath, kind: "recording", note: "", durationSecs: dur)
+                            }
+                            self.flashBadge("✓ 已导出")
+                            self.showToast("视频已导出并复制文件 ✓", kind: .success, duration: 3.4, hud: true)
+                            self.onQuickVideoBar?(savedPath, dur)
+                            self.registerExternal(kind: "recording", mode: "studio_edited", path: savedPath, durationSecs: Int64(dur)) { [weak self] in
+                                if self?.config.auto_analyze_capture == true {
+                                    self?.scheduleAnalysis(path: savedPath, kind: "recording", mode: "studio_edited", date: Date(), ctx: nil, note: nil)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func copyFileToPasteboard(path: String) {
+        let target = resolveCurrentPath(path)
+        guard FileManager.default.fileExists(atPath: target) else {
+            showToast("文件已不存在或无法读取", kind: .error, hud: true)
+            return
+        }
+        if VideoStudioExporter.copyFileURLToPasteboard(path: target) {
+            flashBadge("✓ 已复制")
+            showToast("已复制文件，可直接 ⌘V 发给微信 / 飞书 ✓", kind: .success, duration: 3.0, hud: true)
+        } else {
+            showToast("复制文件到剪贴板失败", kind: .error, hud: true)
+        }
+    }
+
+    func exportQuickGIF(path: String) {
+        let target = resolveCurrentPath(path)
+        guard FileManager.default.fileExists(atPath: target) else {
+            showToast("原视频文件已不存在", kind: .error, hud: true)
+            return
+        }
+        showToast("正在生成极轻高清 GIF…", kind: .info, duration: 10.0, hud: true)
+        VideoStudioExporter.exportQuickGIF(from: target) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let gifPath):
+                    _ = VideoStudioExporter.copyFileURLToPasteboard(path: gifPath)
+                    self.flashBadge("✓ 已导GIF")
+                    self.showToast("已生成极轻高清 GIF 并复制文件 ✓", kind: .success, duration: 3.4, hud: true)
+                    self.onQuickCaptureBar?(gifPath)
+                    self.registerExternal(kind: "screenshot", mode: "gif", path: gifPath) { [weak self] in
+                        if self?.config.auto_analyze_capture == true {
+                            self?.scheduleAnalysis(path: gifPath, kind: "screenshot", mode: "gif", date: Date(), ctx: nil, note: nil)
+                        }
+                    }
+                case .failure(let err):
+                    self.showToast("生成 GIF 失败：\(err.localizedDescription)", kind: .error, duration: 4.0, hud: true)
+                }
+            }
+        }
+    }
+
     func stopRecording() {
         guard !isRecordingTransition else { return }
         isRecordingTransition = true; isRecordingPaused = false; recordingBorder.hide()
@@ -889,6 +995,7 @@ final class ControlCenterStore: ObservableObject {
                     if let p = out.path {
                         self.flashBadge("✓ 已存盘")
                         self.showToast("录屏视频已停止并保存 ✓", kind: .success, duration: 3.4, hud: true)
+                        self.onQuickVideoBar?(p, out.durationSecs)
                         self.registerExternal(kind: "recording", mode: out.mode, path: p, durationSecs: Int64(out.durationSecs)) { [weak self] in
                             if self?.config.auto_analyze_capture == true { self?.scheduleAnalysis(path: p, kind: "recording", mode: out.mode, date: Date(), ctx: finalCtx, note: nil) }
                         }
@@ -908,8 +1015,18 @@ final class ControlCenterStore: ObservableObject {
                     if res.ok {
                         self.flashBadge("✓ 已存盘")
                         self.showToast(res.message, kind: res.forced_kill == true ? .warning : .success, duration: 3.6, hud: true)
-                        if let p = res.path, self.config.auto_analyze_capture {
-                            self.scheduleAnalysis(path: p, kind: "recording", mode: modeSnap.isEmpty ? "fullscreen" : modeSnap, date: Date(), ctx: finalCtx, note: nil)
+                        if let p = res.path {
+                            if let dur = res.duration_secs {
+                                self.onQuickVideoBar?(p, dur)
+                            } else {
+                                Task {
+                                    let dur = await Self.readVideoDurationSecs(at: p)
+                                    await MainActor.run { self.onQuickVideoBar?(p, dur) }
+                                }
+                            }
+                            if self.config.auto_analyze_capture {
+                                self.scheduleAnalysis(path: p, kind: "recording", mode: modeSnap.isEmpty ? "fullscreen" : modeSnap, date: Date(), ctx: finalCtx, note: nil)
+                            }
                         }
                     } else { self.showToast(res.message, kind: .error, duration: 4, hud: true) }
                 }
@@ -1072,6 +1189,9 @@ final class ControlCenterStore: ObservableObject {
                     self.persistBasket()
                 }
                 self.refreshAll()
+                if finalURL.path != path {
+                    self.onVideoPathRenamed?(path, finalURL.path)
+                }
                 self.onQuickCaptureBarUpdate?(finalURL.path, res.sensitiveBoxes, res.qrCodes)
                 if toastResult { self.showToast("已离线识别为「\(res.category)」：\(res.displayTitle.isEmpty ? finalURL.lastPathComponent : res.displayTitle)", kind: .success) }
             }

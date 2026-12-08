@@ -532,3 +532,204 @@ private struct QuickCaptureBarView: View {
         }.buttonStyle(.plain)
     }
 }
+
+/// 录屏完成后右下角悬浮轻浮条：不抢焦点，支持封面直拖、极速视频工坊、一键复制文件、转 GIF 与快剪，悬停暂停倒计时
+@MainActor
+private final class QuickVideoBarModel: ObservableObject {
+    @Published var videoPath: String = ""
+    @Published var thumb: NSImage?
+    @Published var durationSecs: UInt64 = 0
+}
+
+@MainActor
+final class QuickVideoBarController {
+    private var panel: NSPanel?
+    private var hideWork: DispatchWorkItem?
+    private var isHovered = false
+    private let store: ControlCenterStore
+    private let model = QuickVideoBarModel()
+    private var currentVideoPath: String?
+    private var currentDurationSecs: UInt64 = 0
+    private var thumbToken: UInt64 = 0
+
+    init(store: ControlCenterStore) { self.store = store }
+
+    func show(videoPath: String, durationSecs: UInt64) {
+        hideWork?.cancel(); isHovered = false
+        let resolved = store.resolveCurrentPath(videoPath)
+        currentVideoPath = resolved
+        currentDurationSecs = durationSecs
+        model.videoPath = resolved
+        model.durationSecs = durationSecs
+        model.thumb = nil
+        loadThumbnailAsync(for: resolved)
+
+        let p = panel ?? {
+            let view = QuickVideoBarView(
+                model: model,
+                resolvePath: { [weak self] raw in self?.store.resolveCurrentPath(raw) ?? raw },
+                onHover: { [weak self] h in self?.handleHover(h) },
+                onEdit: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.hide(); self.store.openVideoStudio(path: path)
+                },
+                onCopy: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.store.copyFileToPasteboard(path: path)
+                },
+                onGIF: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.hide(); self.store.exportQuickGIF(path: path)
+                },
+                onTrim: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.hide(); self.store.quickTrimVideo(path: path, trimHeadSecs: 1, trimTailSecs: 1)
+                },
+                onBasket: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.store.addBasketItem(path: path, kind: "recording", note: "", durationSecs: self.currentDurationSecs)
+                    self.store.showToast("已加入 AI Agent 素材篮 ✓", kind: .success, hud: true)
+                    self.hide()
+                },
+                onReveal: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.hide(); self.store.revealFile(path: path)
+                },
+                onDelete: { [weak self] in
+                    guard let self, let raw = self.currentVideoPath else { return }
+                    let path = self.store.resolveCurrentPath(raw)
+                    self.hide(); self.store.deleteHistoryItem(path: path, deleteFile: true)
+                },
+                onClose: { [weak self] in self?.hide() }
+            )
+            let np = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 446, height: 64), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            np.isOpaque = false; np.backgroundColor = .clear; np.hasShadow = true; np.level = .statusBar
+            np.hidesOnDeactivate = false; np.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            np.contentViewController = NSHostingController(rootView: view)
+            self.panel = np; return np
+        }()
+
+        p.contentViewController?.view.layoutSubtreeIfNeeded()
+        let fit = p.contentViewController?.view.fittingSize ?? NSSize(width: 446, height: 64)
+        let size = NSSize(width: max(436, ceil(fit.width)), height: max(64, ceil(fit.height)))
+        p.setContentSize(size)
+        let vis = DisplayCoordinateMapper.screenContainingMouse().visibleFrame
+        p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 16), y: round(vis.minY + 18)))
+        p.orderFrontRegardless()
+        scheduleAutoHide(6.0)
+    }
+
+    func handlePathRenamed(from oldPath: String, to newPath: String) {
+        guard let cur = currentVideoPath else { return }
+        let resolvedCur = store.resolveCurrentPath(cur)
+        guard cur == oldPath || resolvedCur == oldPath || resolvedCur == newPath || cur == newPath else { return }
+        currentVideoPath = newPath
+        model.videoPath = newPath
+        if model.thumb == nil {
+            loadThumbnailAsync(for: newPath)
+        }
+    }
+
+    private func loadThumbnailAsync(for path: String) {
+        thumbToken &+= 1
+        let token = thumbToken
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let img = VideoStudioExporter.generateCoverThumbnail(for: path)
+            DispatchQueue.main.async {
+                guard let self, self.thumbToken == token else { return }
+                self.model.thumb = img
+            }
+        }
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        isHovered = hovering
+        if hovering { hideWork?.cancel() } else { scheduleAutoHide(2.5) }
+    }
+
+    private func scheduleAutoHide(_ delay: TimeInterval) {
+        hideWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.isHovered == false { self?.hide() } }
+        hideWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    func hide() { hideWork?.cancel(); panel?.orderOut(nil) }
+}
+
+private struct QuickVideoBarView: View {
+    @ObservedObject var model: QuickVideoBarModel
+    let resolvePath: (String) -> String
+    let onHover: (Bool) -> Void
+    let onEdit, onCopy, onGIF, onTrim, onBasket, onReveal, onDelete, onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let thumb = model.thumb {
+                        Image(nsImage: thumb).resizable().scaledToFill()
+                    } else {
+                        ZStack {
+                            Color(white: 0.14)
+                            Image(systemName: "video.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.65))
+                        }
+                    }
+                }
+                .frame(width: 60, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                Text(ControlCenterStore.formatDuration(model.durationSecs))
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.black.opacity(0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .padding(3)
+            }
+            .frame(width: 60, height: 44)
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.25), lineWidth: 1))
+            .onDrag {
+                let url = URL(fileURLWithPath: resolvePath(model.videoPath))
+                return NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+            }
+            .help("按住封面可直接拖拽到微信、飞书、剪映或 AI 对话框")
+
+            HStack(spacing: 4) {
+                quickBtn("编辑", "wand.and.stars", .pink, onEdit)
+                quickBtn("复制", "doc.on.doc", .blue, onCopy)
+                quickBtn("转GIF", "sparkles.tv", .cyan, onGIF)
+                quickBtn("去头尾", "scissors", .orange, onTrim)
+                quickBtn("入篮", "tray.and.arrow.down.fill", .purple, onBasket)
+                quickBtn("定位", "folder", .gray, onReveal)
+                quickBtn("删除", "trash", .red, onDelete)
+            }
+            Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.55)) }.buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.black.opacity(0.86))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onHover(perform: onHover)
+    }
+
+    private func quickBtn(_ title: String, _ icon: String, _ tint: Color, width: CGFloat = 44, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 12.5, weight: .semibold)).foregroundColor(tint)
+                Text(title).font(.system(size: 9.5, weight: .medium)).foregroundColor(.white.opacity(0.95)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(width: width, height: 42)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
+    }
+}

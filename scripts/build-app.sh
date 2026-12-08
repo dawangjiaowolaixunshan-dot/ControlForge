@@ -47,12 +47,15 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     -framework NaturalLanguage \
     -framework Speech \
     -framework AVFoundation \
+    -framework QuartzCore \
+    -framework UniformTypeIdentifiers \
     app/SystemHardware.swift \
     app/RegionSelector.swift \
     app/OcrAndPin.swift \
     app/CaptureAnalyzer.swift \
     app/BatchOrganizerWindow.swift \
     app/VoiceAnnotator.swift \
+    app/VideoStudioWindow.swift \
     app/SystemAudioRecorder.swift \
     app/FloatingSupport.swift \
     app/RustBridge.swift \

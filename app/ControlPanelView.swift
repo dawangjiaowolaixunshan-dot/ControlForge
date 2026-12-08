@@ -413,6 +413,9 @@ struct ControlPanelView: View {
                     rowBtn("text.viewfinder", "离线识字") { store.ocrExistingImage(path: item.path) }
                     rowBtn("pencil.and.outline", "口播涂鸦") { store.annotateExistingImage(path: item.path, dismissPanel: dismissPanel) }
                     rowBtn("pin", "钉在屏幕上") { store.pinImage(path: item.path) }
+                } else {
+                    rowBtn("wand.and.stars", "打开极速视频工坊（剪辑/字幕/大片包装）", tint: .pink) { store.openVideoStudio(path: item.path, dismissPanel: dismissPanel) }
+                    rowBtn("doc.on.doc", "复制视频文件（⌘V 直接发微信/飞书）") { store.copyFileToPasteboard(path: item.path) }
                 }
                 rowBtn(inBasket ? "tray.and.arrow.down.fill" : "tray.and.arrow.down", inBasket ? "移出素材篮" : "加入素材篮", tint: inBasket ? .purple : .secondary) {
                     store.toggleBasketItem(from: item)
@@ -422,6 +425,9 @@ struct ControlPanelView: View {
                     if isImg {
                         Button("一键脱敏复制") { store.redactAndCopyImage(path: item.path) }
                     } else {
+                        Button("极速视频工坊（裁剪/字幕/特效）") { store.openVideoStudio(path: item.path, dismissPanel: dismissPanel) }
+                        Button("一键转极轻高清 GIF") { store.exportQuickGIF(path: item.path) }
+                        Divider()
                         Button("快速去头 1s") { store.quickTrimVideo(path: item.path, trimHeadSecs: 1, trimTailSecs: 0) }
                         Button("快速去尾 1s") { store.quickTrimVideo(path: item.path, trimHeadSecs: 0, trimTailSecs: 1) }
                         Button("去头尾各 1s（无损快剪）") { store.quickTrimVideo(path: item.path, trimHeadSecs: 1, trimTailSecs: 1) }

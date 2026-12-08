@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let pinModel = PinStateModel()
     private var recordingHUD: RecordingHUDController!
     private var quickBar: QuickCaptureBarController!
+    private var quickVideoBar: QuickVideoBarController!
     private let feedbackHUD = FeedbackHUDController()
     private var outsideMonitor: Any?
     private var localKeyMonitor: Any?
@@ -60,14 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKeys = HotKeyCenter { [weak self] in self?.handleHotKey($0) }
         recordingHUD = RecordingHUDController(store: store, hotKeys: hotKeys) { [weak self] in self?.openPanel() }
         quickBar = QuickCaptureBarController(store: store)
+        quickVideoBar = QuickVideoBarController(store: store)
 
         store.onStatusBarNeedUpdate = { [weak self] in self?.updateStatusBar(); self?.recordingHUD.syncVisibility() }
         store.onGlobalFeedback = { [weak self] msg, kind in self?.feedbackHUD.show(message: msg, kind: kind) }
         store.onPermissionBlocked = { [weak self] in self?.openPanel() }
-        store.onQuickCaptureBar = { [weak self] path in self?.quickBar.show(imagePath: path) }
+        store.onQuickCaptureBar = { [weak self] path in self?.quickVideoBar.hide(); self?.quickBar.show(imagePath: path) }
         store.onQuickCaptureBarUpdate = { [weak self] path, boxes, qrs in
             self?.quickBar.updateAnalysis(for: path, sensitiveBoxes: boxes, qrCodes: qrs)
         }
+        store.onQuickVideoBar = { [weak self] path, dur in self?.quickBar.hide(); self?.quickVideoBar.show(videoPath: path, durationSecs: dur) }
+        store.onVideoPathRenamed = { [weak self] oldP, newP in self?.quickVideoBar.handlePathRenamed(from: oldP, to: newP) }
 
         let posKey = "NSStatusItem Preferred Position ControlForgeStatus"
         if UserDefaults.standard.object(forKey: posKey) == nil { UserDefaults.standard.set(160, forKey: posKey) }
@@ -94,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        removeMonitors(); hotKeys?.cancelRecording(); recordingHUD?.hide(); quickBar?.hide(); feedbackHUD.hide(); cf_shutdown()
+        removeMonitors(); hotKeys?.cancelRecording(); recordingHUD?.hide(); quickBar?.hide(); quickVideoBar?.hide(); feedbackHUD.hide(); cf_shutdown()
     }
 
     private func handleHotKey(_ action: HotKeyAction) {
