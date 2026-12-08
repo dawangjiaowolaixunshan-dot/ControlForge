@@ -84,7 +84,7 @@ final class OnDemandSpeechRecognizer: ObservableObject {
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] ok in
                 DispatchQueue.main.async { ok ? self?.startAudioSession() : (self?.statusHint = "未授予麦克风权限（仍可直接打字与涂鸦）") }
             }
-        default: statusHint = "麦克风权限已关闭，请去隐私设置允许「控台」或直接打字输入"
+        default: statusHint = "麦克风权限已关闭，请去隐私设置允许「棱影」或直接打字输入"
         }
     }
 
@@ -285,7 +285,7 @@ enum AnnotationImageRenderer {
             NSBezierPath(roundedRect: NSRect(x: padX, y: (footH - barH) / 2 + round(6 * s), width: barW, height: barH), xRadius: barW / 2, yRadius: barW / 2).fill()
             (text as NSString).draw(with: NSRect(x: padX + barW + gap, y: (footH - ceil(tb.height)) / 2 + round(6 * s), width: maxW, height: ceil(tb.height) + 4), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
             let df = DateFormatter(); df.dateFormat = "MM-dd HH:mm"
-            let stamp = "控台 · \(df.string(from: Date()))" as NSString
+            let stamp = "棱影 · \(df.string(from: Date()))" as NSString
             let sa: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: round(14 * s), weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.42)]
             stamp.draw(at: NSPoint(x: totalW - padX - stamp.size(withAttributes: sa).width, y: round(10 * s)), withAttributes: sa)
         }
@@ -362,7 +362,7 @@ final class VoiceAnnotatorController {
             }
         )
         let win = NSWindow(contentViewController: NSHostingController(rootView: view))
-        win.title = "口播与涂鸦批注 · 控台"
+        win.title = "口播与涂鸦批注 · 棱影 PrismCap"
         win.styleMask = [.titled, .closable, .resizable]
         win.isMovableByWindowBackground = false
         win.level = .floating

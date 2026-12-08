@@ -7,6 +7,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RootNamespace>ControlForge.App</RootNamespace>
     <AssemblyName>ControlForge</AssemblyName>
+    <Product>PrismCap</Product>
+    <ApplicationIcon>Assets\prismcap.ico</ApplicationIcon>
   </PropertyGroup>
 
   <Target Name="CopyControlForgeCoreDllOnBuild"

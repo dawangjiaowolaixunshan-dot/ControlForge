@@ -30,16 +30,16 @@ jobs:
         run: |
           chmod +x scripts/build-app.sh
           ./scripts/build-app.sh
-          ls -lh target/控台.app/Contents/MacOS/ControlForge
-          codesign --verify --strict target/控台.app
+          ls -lh target/棱影.app/Contents/MacOS/ControlForge
+          codesign --verify --strict target/棱影.app
 
       - name: Package macOS release archive
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p dist-macos
           TAG="${GITHUB_REF_NAME}"
-          ZIP_NAME="ControlForge-${TAG}-macos-arm64.zip"
-          ditto -c -k --sequesterRsrc --keepParent target/控台.app "dist-macos/${ZIP_NAME}"
+          ZIP_NAME="PrismCap-${TAG}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent target/棱影.app "dist-macos/${ZIP_NAME}"
           (cd dist-macos && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos.txt)
           ls -lh dist-macos/
 
@@ -219,24 +219,25 @@ jobs:
           mv SHA256SUMS-all.txt SHA256SUMS.txt
           rm -f SHA256SUMS-macos.txt
           ls -lh
-          cat > release-notes.md <<'EOF'
-          ## 控台（ControlForge）v0.5.0
+          cat > release-notes.md <<EOF
+          ## PrismCap（棱影）${TAG}
 
-          ### 核心更新
-          - **Windows 10/11 原生版首发（M1～M5 第一期全量交付）**：零浏览器内核、零第三方重型依赖、空闲 CPU 0% 常驻；支持右下角圆角毛玻璃托盘控台、8 组全局热键与改键、多屏异 DPI 极速截屏与窗口阴影剔除、Media Foundation H.264（硬编优先 + 软编兜底）与 WASAPI 免虚拟声卡系统内录、4.5 秒停录超时防卡死与急救复位、Windows.Media.Ocr 离线识字、旧文件批量整理一键撤销以及与 macOS 100% 同构的 AI Agent 素材篮导出。
-          - **纯离线内容分析自动命名与旧文件批量整理（双端）**：零大模型、零云端外传，基于跨平台共享 Rust 规则引擎自动识别发票/付款/订单/报错/聊天/代码等 10 类中文场景与画面内容日期，秒存后后台异步防重名改名。
+          ### 核心亮点
+          - **全新品牌与吉祥物**：正式更名为 **PrismCap（棱影）**，启用奶油歪头小黑猫全套双端图标与 macOS 菜单栏模板微标。
+          - **跨平台原生极轻架构**：Rust 零依赖核心 + macOS 原生 SwiftUI/AppKit + Windows 原生 C#/WPF，空闲 CPU `0.0%`、真零后台空转唤醒。
+          - **AI 时代屏幕视觉神经桥**：零常驻 `--mcp` / `--cli` 跨进程实时同步无裂脑、9 类敏感信息原生词/字符级精准脱敏、5,000 条本地屏幕记忆库、财务报销全量去重出包、macOS 冻结万能框选与原生极速视频工坊。
 
           ### 下载包说明
-          - **Windows 轻量包**：`ControlForge-win-x64-portable.zip`（需已安装 `.NET 8 Desktop Runtime`）
-          - **Windows 独立便携包**：`ControlForge-win-x64-standalone.zip`（零前置依赖，解压即点即用；首次运行遇 SmartScreen 蓝框请点“更多信息 → 仍要运行”）
-          - **macOS Apple Silicon**：`ControlForge-v0.5.0-macos-arm64.zip`（解压后拖入 `/Applications` 或 `~/Applications`，首次运行如遇未签名提示可执行 `xattr -cr ~/Applications/控台.app`）
-          - **完整性校验**：所有安装包校验值均收录于 `SHA256SUMS.txt`。
+          - **macOS Apple Silicon**：\`PrismCap-${TAG}-macos-arm64.zip\`（解压后将 \`棱影.app\` 拖入 \`/Applications\` 或 \`~/Applications\`，首次运行如遇未签名提示可执行 \`xattr -cr ~/Applications/棱影.app\`）
+          - **Windows 轻量包**：\`ControlForge-win-x64-portable.zip\`（需已安装 \`.NET 8 Desktop Runtime\`）
+          - **Windows 独立便携包**：\`ControlForge-win-x64-standalone.zip\`（零前置依赖，解压即点即用；首次运行遇 SmartScreen 提示请点“更多信息 → 仍要运行”）
+          - **完整性校验**：所有安装包校验值均收录于 \`SHA256SUMS.txt\`。
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" ./*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" ./*.zip SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \
-              --title "控台 ControlForge $TAG" \
+              --title "PrismCap（棱影）$TAG" \
               --notes-file release-notes.md
           fi

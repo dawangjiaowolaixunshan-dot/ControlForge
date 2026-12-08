@@ -70,12 +70,23 @@ struct ControlPanelView: View {
     // MARK: - 顶栏与提示条
 
     private var headerBar: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "slider.horizontal.3").font(.system(size: 13, weight: .semibold)).foregroundColor(.accentColor)
-                .frame(width: 25, height: 25).background(Color.accentColor.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 7))
+        HStack(spacing: 8) {
+            if let appIcon = NSApp.applicationIconImage {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 28, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+            } else {
+                Image(systemName: "sparkles").font(.system(size: 13, weight: .semibold)).foregroundColor(.accentColor)
+                    .frame(width: 26, height: 26).background(Color.accentColor.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 7))
+            }
             VStack(alignment: .leading, spacing: 1) {
-                Text("控台").font(.system(size: 13.5, weight: .semibold))
-                Text(store.recorder.isRecording ? (store.isRecordingPaused ? "录屏已暂停 · 点击继续恢复" : "录屏进行中 · 防假死监护") : "极轻原生工作台 · 0% 空闲占用")
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("棱影").font(.system(size: 13.5, weight: .bold))
+                    Text("PrismCap").font(.system(size: 10, weight: .medium)).foregroundColor(.secondary)
+                }
+                Text(store.recorder.isRecording ? (store.isRecordingPaused ? "录屏已暂停 · 点击继续恢复" : "录屏进行中 · 防假死监护") : "极轻离线截录与 AI 视觉桥 · 0% 空闲占用")
                     .font(.system(size: 9.5)).foregroundColor(.secondary)
             }
             Spacer()
@@ -85,7 +96,7 @@ struct ControlPanelView: View {
                 if showSettings { hotKeys.cancelRecording() }
                 showSettings.toggle()
             }
-            iconBtn("power", active: false, tint: .red, tip: "退出控台", action: quitApp)
+            iconBtn("power", active: false, tint: .red, tip: "退出棱影", action: quitApp)
         }
     }
 
@@ -112,7 +123,7 @@ struct ControlPanelView: View {
             Image(systemName: "lock.shield.fill").foregroundColor(.orange)
             VStack(alignment: .leading, spacing: 1) {
                 Text("需要授予「录屏与系统录音」权限").font(.system(size: 11, weight: .semibold))
-                Text("升级或首次使用请勾选控台后重开").font(.system(size: 9.5)).foregroundColor(.secondary)
+                Text("升级或首次使用请勾选「棱影」后重开").font(.system(size: 9.5)).foregroundColor(.secondary)
             }
             Spacer()
             Button("去设置") { SystemHardware.openScreenCapturePrivacySettings() }.buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
@@ -490,7 +501,7 @@ struct ControlPanelView: View {
                 dirRow("截屏目录", store.config.screenshot_dir) { p in store.updateConfig { $0.screenshot_dir = p } }
                 dirRow("录屏目录", store.config.recording_dir) { p in store.updateConfig { $0.recording_dir = p } }
                 Toggle("截屏后自动复制图片到剪贴板", isOn: Binding(get: { store.config.auto_copy_screenshot }, set: { v in store.updateConfig { $0.auto_copy_screenshot = v } })).font(.system(size: 11.5))
-                Toggle("登录 macOS 时自动启动控台", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) })).font(.system(size: 11.5))
+                Toggle("登录 macOS 时自动启动棱影", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) })).font(.system(size: 11.5))
             }.modifier(PanelCard())
 
             VStack(alignment: .leading, spacing: 7) {

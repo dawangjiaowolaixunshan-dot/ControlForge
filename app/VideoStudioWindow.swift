@@ -577,7 +577,7 @@ final class VideoStudioController {
         let rootView = VideoStudioRootView(vm: vm)
         let hostingController = NSHostingController(rootView: rootView)
         let win = NSWindow(contentViewController: hostingController)
-        win.title = "控台 · 极速视频工坊"
+        win.title = "棱影 PrismCap · 极速视频工坊"
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.isMovableByWindowBackground = false
         win.minSize = NSSize(width: 760, height: 540)

@@ -17,7 +17,7 @@ public sealed class TrayService : IDisposable
         _msgWin.AddHook(WndProc);
         _idleIcon = BuildIcon(recording: false);
         _recIcon = BuildIcon(recording: true);
-        var data = BaseData("控台（ControlForge）· 点击打开面板");
+        var data = BaseData("棱影（PrismCap）· 点击打开面板");
         data.uFlags = Win32Interop.NIF_MESSAGE | Win32Interop.NIF_ICON | Win32Interop.NIF_TIP;
         _added = Win32Interop.Shell_NotifyIconW(Win32Interop.NIM_ADD, ref data);
     }
@@ -28,7 +28,7 @@ public sealed class TrayService : IDisposable
     {
         if (_disposed || !_added) return;
         _isRec = isRecording;
-        var d = BaseData(isRecording ? $"控台（ControlForge）· 正在录屏 {elapsedSecs} 秒" : "控台（ControlForge）· 点击打开面板");
+        var d = BaseData(isRecording ? $"棱影（PrismCap）· 正在录屏 {elapsedSecs} 秒" : "棱影（PrismCap）· 点击打开面板");
         d.uFlags = Win32Interop.NIF_ICON | Win32Interop.NIF_TIP;
         Win32Interop.Shell_NotifyIconW(Win32Interop.NIM_MODIFY, ref d);
     }
@@ -36,7 +36,7 @@ public sealed class TrayService : IDisposable
     public void ShowBalloonTip(string title, string message)
     {
         if (_disposed || !_added) return;
-        var d = BaseData("控台（ControlForge）");
+        var d = BaseData("棱影（PrismCap）");
         d.uFlags = Win32Interop.NIF_INFO; d.szInfoTitle = Trunc(title, 63); d.szInfo = Trunc(message, 255); d.dwInfoFlags = Win32Interop.NIIF_INFO;
         Win32Interop.Shell_NotifyIconW(Win32Interop.NIM_MODIFY, ref d);
     }
@@ -75,13 +75,13 @@ public sealed class TrayService : IDisposable
         {
             (uint id, string? txt, Action? act)[] items =
             [
-                (1001, "打开控台面板", OpenPanelRequested), (0, null, null),
+                (1001, "打开棱影面板", OpenPanelRequested), (0, null, null),
                 (1002, "选区截屏 (Alt+Shift+4)", ScreenshotRegionRequested),
                 (1003, "全屏录屏 (Alt+Shift+5)", RecordFullscreenRequested),
                 (1004, "选区录屏 (Alt+Shift+6)", RecordRegionRequested),
                 (1005, "急救复位 (Alt+Shift+X)", EmergencyResetRequested), (0, null, null),
                 (1006, "批量整理旧文件...", BatchOrganizerRequested), (0, null, null),
-                (1099, "退出控台", ExitRequested),
+                (1099, "退出棱影", ExitRequested),
             ];
             foreach (var (id, txt, _) in items)
                 Win32Interop.AppendMenuW(h, txt is null ? Win32Interop.MF_SEPARATOR : Win32Interop.MF_STRING, new UIntPtr(id), txt);

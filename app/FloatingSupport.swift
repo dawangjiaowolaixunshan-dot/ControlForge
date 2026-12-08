@@ -9,7 +9,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .togglePanel: return "呼出 / 收起控台"
+        case .togglePanel: return "呼出 / 收起棱影"
         case .screenshotRegion: return "极速选区截屏"
         case .screenshotFullscreen: return "极速全屏截屏"
         case .ocrRegion: return "框选秒识字（离线 OCR）"

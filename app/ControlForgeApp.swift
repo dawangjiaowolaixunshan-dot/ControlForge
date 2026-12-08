@@ -113,6 +113,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private lazy var menuBarCatIcon: NSImage? = {
+        if let img = Bundle.main.image(forResource: "MenuBarIcon") {
+            let copy = img.copy() as? NSImage ?? img
+            copy.size = NSSize(width: 18, height: 18)
+            copy.isTemplate = true
+            return copy
+        }
+        let fallback = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "棱影")
+        fallback?.isTemplate = true
+        return fallback
+    }()
+
     private func updateStatusBar() {
         guard let btn = statusItem?.button else { return }
         let keyHint = hotKeys?.label(for: .togglePanel) ?? "⌥⇧C"
@@ -126,25 +138,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if store.isRecordingPaused {
                 btn.attributedTitle = NSAttributedString(string: " ❚❚ \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))",
                                                          attributes: [.foregroundColor: NSColor.systemOrange, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)])
-                btn.toolTip = "控台：录屏已暂停（左键打开，右键继续或停录）"
+                btn.toolTip = "棱影（PrismCap）：录屏已暂停（左键打开，右键继续或停录）"
             } else {
                 btn.attributedTitle = NSAttributedString(string: " ● \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))",
                                                          attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)])
-                btn.toolTip = "控台：正在录屏（左键打开，右键暂停或停录）"
+                btn.toolTip = "棱影（PrismCap）：正在录屏（左键打开，右键暂停或停录）"
             }
             return
         }
         if let badge = store.transientStatusBarText {
-            btn.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "控台")
+            btn.image = menuBarCatIcon
             btn.attributedTitle = NSAttributedString(string: " \(badge)", attributes: [.foregroundColor: NSColor.systemGreen, .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold)])
             return
         }
         btn.attributedTitle = NSAttributedString(string: "")
-        let sym = store.recorder.external_capture_count > 0 ? "exclamationmark.triangle.fill" : "slider.horizontal.3"
-        let img = NSImage(systemSymbolName: sym, accessibilityDescription: "控台")
-        img?.isTemplate = store.recorder.external_capture_count == 0
-        btn.image = img
-        btn.toolTip = "控台（ControlForge）· 左键或 \(keyHint) 打开面板，右键快捷操作"
+        if store.recorder.external_capture_count > 0 {
+            let warn = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "棱影")
+            warn?.isTemplate = false
+            btn.image = warn
+        } else {
+            btn.image = menuBarCatIcon
+        }
+        btn.toolTip = "棱影（PrismCap）· 左键或 \(keyHint) 打开面板，右键快捷操作"
     }
 
     @objc private func handleStatusClick(_ sender: Any?) {
@@ -178,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         addMenu(m, "急救复位（\(hotKeys.label(for: .emergencyReset))）", #selector(menuReset))
         m.addItem(.separator())
-        addMenu(m, "退出控台", #selector(menuQuit), key: "q")
+        addMenu(m, "退出棱影", #selector(menuQuit), key: "q")
         statusItem.menu = m; statusItem.button?.performClick(nil); statusItem.menu = nil
     }
 
