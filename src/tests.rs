@@ -19,7 +19,8 @@ use crate::bundle::{
 };
 use crate::config::{
     default_dirs_for_platform, default_state_file_for_macos, default_state_file_for_windows,
-    AppConfig, BasketItem, CaptureRecord, StateStore,
+    invoice_dedup_key, is_invoice_record, AppConfig, BasketItem, CaptureRecord, StateStore,
+    MAX_FULL_HISTORY_ITEMS,
 };
 use crate::json::{json_f64, parse_json, JsonValue};
 use crate::mcp::{handle_mcp_request, run_cli_json};
@@ -602,4 +603,385 @@ fn mcp_jsonrpc_cli_and_new_c_abi() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a1_cross_process_disk_sync_append_and_delete_compact() {
+    let dir = temp_dir("a1_sync");
+    let sf = dir.join("state.json");
+
+    let mut writer = StateStore::load_from_path(sf.clone(), &dir);
+    let reader_mtx = std::sync::Mutex::new(StateStore::load_from_path(sf.clone(), &dir));
+
+    // 1. writer 写入初始 35 条记录与素材篮，验证 reader 通过 MCP/CLI 自动增量同步
+    for idx in 1..=35u64 {
+        let mut r = make_record(&format!("rec-{idx}"), &dir.join(format!("cap_{idx}.png")).to_string_lossy(), 1_797_000_000 + idx);
+        r.display_title = Some(format!("同步条目_{idx:03}"));
+        r.category = Some("发票".into());
+        writer.push_record(r);
+    }
+    writer.basket.push(BasketItem {
+        id: "b-sync".into(), source_path: dir.join("cap_35.png").to_string_lossy().into(),
+        kind: "screenshot".into(), note: "跨进程素材篮条目".into(), duration_secs: None,
+        display_title: Some("同步条目_35".into()), category: Some("发票".into()),
+        content_date: Some("2026-12-08".into()), captured_at: None, app_name: None,
+        summary: None, ocr_text: None, redacted_path: None, storyboard_path: None, keyframe_timeline: None,
+    });
+    writer.save().unwrap();
+
+    // writer 本身缓存已刷新，调用 sync_from_disk_if_changed 应无副作用且保留全部记录
+    writer.sync_from_disk_if_changed();
+    assert_eq!(writer.full_history.len(), 35);
+
+    // reader 通过 MCP tools/call、resources/read、CLI 自动同步到全量 35 条与素材篮
+    let mcp_search = parse_json(&handle_mcp_request(
+        &reader_mtx,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"search_captures","arguments":{"query":"同步条目_001","limit":100}}}"#,
+    ).unwrap()).unwrap();
+    let search_txt = mcp_search.get("result").unwrap().get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap();
+    let search_obj = parse_json(search_txt).unwrap();
+    assert_eq!(search_obj.get("total_indexed").and_then(JsonValue::as_u64), Some(35));
+    assert_eq!(search_obj.get("matched_count").and_then(JsonValue::as_u64), Some(1));
+
+    let mcp_basket = parse_json(&handle_mcp_request(
+        &reader_mtx,
+        r#"{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"controlforge://basket"}}"#,
+    ).unwrap()).unwrap();
+    assert!(mcp_basket.get("result").unwrap().get("contents").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap().contains("跨进程素材篮条目"));
+
+    // 2. writer 继续追加第 36 条，reader 通过 CLI 触发增量追读
+    let mut r36 = make_record("rec-36", &dir.join("cap_36.png").to_string_lossy(), 1_797_000_036);
+    r36.display_title = Some("增量追加条目_36".into());
+    writer.push_record(r36);
+
+    let cli_out = parse_json(&run_cli_json(&reader_mtx, r#"{"command":"search","query":"增量追加条目_36"}"#).unwrap()).unwrap();
+    assert_eq!(cli_out.get("matched_count").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(cli_out.get("total_indexed").and_then(JsonValue::as_u64), Some(36));
+
+    // 3. writer 删除第 1 条（已不在 top 30 history 中）并 compact_index，reader 必须同步移除该记录
+    let removed_path = dir.join("cap_1.png").to_string_lossy().to_string();
+    assert!(writer.remove_record_by_path(&removed_path));
+    let cli_after_del = parse_json(&run_cli_json(&reader_mtx, r#"{"command":"search","query":"同步条目_001"}"#).unwrap()).unwrap();
+    assert_eq!(cli_after_del.get("total_indexed").and_then(JsonValue::as_u64), Some(35));
+    assert_eq!(cli_after_del.get("matched_count").and_then(JsonValue::as_u64), Some(0));
+
+    // 4. writer 清空历史，reader 同步清空
+    writer.clear_history();
+    let cli_after_clear = parse_json(&run_cli_json(&reader_mtx, r#"{"command":"search","query":""}"#).unwrap()).unwrap();
+    assert_eq!(cli_after_clear.get("total_indexed").and_then(JsonValue::as_u64), Some(0));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a2_invoice_no_prefixes_and_unified_dedup_across_three_paths() {
+    // 1. 发票号 No./NO:/无前缀/前缀无点防护 解析测试
+    let e = ep(2026, 12, 8, 12, 0);
+    for (line, expected) in [
+        ("发票号码 No. 2433200012345678", Some("2433200012345678")),
+        ("发票号: NO:2433200012345678", Some("2433200012345678")),
+        ("发票号码：2433200012345678", Some("2433200012345678")),
+        ("发票号 No 2433200012345678", Some("2433200012345678")),
+        ("发票号：NO20261201", Some("NO20261201")),
+    ] {
+        let req = format!(
+            r#"{{"original_filename":"inv.png","captured_epoch":{e},"blocks":[{{"text":"增值税电子普通发票","x":0.2,"y":0.85,"w":0.5,"h":0.04}},{{"text":{},"x":0.2,"y":0.7,"w":0.6,"h":0.03}}]}}"#,
+            crate::json::json_str(line)
+        );
+        let parsed = parse_json(&analyze_text_layout_json(&req).unwrap()).unwrap();
+        assert_eq!(str_of(&parsed, "invoice_no"), expected, "解析失败: {line}");
+    }
+
+    // 2. 去重键辅助函数契约验证
+    assert!(is_invoice_record(Some("发票"), None, None));
+    assert!(is_invoice_record(None, Some("INV001"), None));
+    assert!(!is_invoice_record(Some("报错"), Some("  "), None));
+    assert_eq!(invoice_dedup_key(Some("2433200012345678"), None, None, None, None).as_deref(), Some("no:2433200012345678"));
+    // 无单号且无 content_date -> 绝不退化为 da::<cents>
+    assert_eq!(invoice_dedup_key(None, None, Some("星巴克"), None, Some(3650)), None);
+    // 有日期+金额但无标题无摘要 -> 不误杀
+    assert_eq!(invoice_dedup_key(None, Some("2026-12-08"), None, Some("   "), Some(3650)), None);
+    // 同日同额不同标题 -> 不同 key
+    let k1 = invoice_dedup_key(None, Some("2026-12-08"), Some("星巴克咖啡"), None, Some(5000));
+    let k2 = invoice_dedup_key(None, Some("2026-12-08"), Some("滴滴出行"), None, Some(5000));
+    assert_ne!(k1, k2);
+    // 清洗空白标点后相同标题 -> 同 key
+    let k3 = invoice_dedup_key(None, Some("2026-12-08"), Some("星巴克_咖啡 (店)"), None, Some(5000));
+    let k4 = invoice_dedup_key(None, Some("2026-12-08"), None, Some("星巴克 咖啡店"), Some(5000));
+    assert_eq!(k3, k4);
+
+    // 3. 验证 search_history、mcp invoice_summary、bundle export_reimbursement_pack_json 三处完全一致
+    let dir = temp_dir("a2_dedup3");
+    let sf = dir.join("state.json");
+    let mut store = StateStore::load_from_path(sf, &dir);
+
+    let specs = [
+        // 同日同额不同标题（2 笔各 5000，不误杀）
+        ("d1", "2026-12-08", Some("星巴克咖啡"), None, Some(5000), None),
+        ("d2", "2026-12-08", Some("滴滴打车"), None, Some(5000), None),
+        // 同日同额清洗后同标题（1 笔重复）
+        ("d3", "2026-12-08", Some("星巴克_咖啡!"), None, Some(5000), None),
+        // 无日期同金额（2 笔各 2000，绝不碰撞）
+        ("nd1", "", Some("地铁票A"), None, Some(2000), None),
+        ("nd2", "", Some("地铁票B"), None, Some(2000), None),
+        // 有发票号重复（2 笔各 10000，去重为 1 笔）
+        ("n1", "2026-12-01", Some("阿里云"), None, Some(10000), Some("INV-9988")),
+        ("n2", "2026-12-02", Some("阿里云发票截图"), None, Some(10000), Some("INV-9988")),
+    ];
+
+    let mut pack_items = Vec::new();
+    for (id, date, title, summary, cents, inv_no) in specs {
+        let img = dir.join(format!("{id}.png"));
+        fs::write(&img, b"PNG").unwrap();
+        let mut r = make_record(id, &img.to_string_lossy(), 1_797_100_000);
+        r.category = Some("发票".into());
+        r.content_date = (!date.is_empty()).then(|| date.to_string());
+        r.display_title = title.map(str::to_string);
+        r.summary = summary.map(str::to_string);
+        r.amount_cents = cents;
+        r.invoice_no = inv_no.map(str::to_string);
+        store.push_record(r);
+
+        let mut fields = vec![
+            format!("\"source_path\":{}", crate::json::json_str(&img.to_string_lossy())),
+            "\"category\":\"发票\"".into(),
+        ];
+        if !date.is_empty() { fields.push(format!("\"content_date\":{}", crate::json::json_str(date))); }
+        if let Some(t) = title { fields.push(format!("\"display_title\":{}", crate::json::json_str(t))); }
+        if let Some(c) = cents { fields.push(format!("\"amount_cents\":{c}")); }
+        if let Some(no) = inv_no { fields.push(format!("\"invoice_no\":{}", crate::json::json_str(no))); }
+        pack_items.push(format!("{{{}}}", fields.join(",")));
+    }
+
+    // 预期唯一：5000(星巴克) + 5000(滴滴) + 2000 + 2000 + 10000 = 24000，重复 2 张（d3 与 n2）
+    let s_res = parse_json(&store.search_history("", None, None, None, 100)).unwrap();
+    assert_eq!(s_res.get("invoice_count").and_then(JsonValue::as_u64), Some(7));
+    assert_eq!(s_res.get("duplicate_invoice_count").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(s_res.get("total_amount_cents").and_then(JsonValue::as_i64), Some(24000));
+
+    let mtx = std::sync::Mutex::new(store);
+    let mcp_res = parse_json(&run_cli_json(&mtx, r#"{"command":"invoices"}"#).unwrap()).unwrap();
+    assert_eq!(mcp_res.get("invoice_count").and_then(JsonValue::as_u64), Some(7));
+    assert_eq!(mcp_res.get("unique_count").and_then(JsonValue::as_u64), Some(5));
+    assert_eq!(mcp_res.get("duplicate_invoice_count").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(mcp_res.get("total_amount_cents").and_then(JsonValue::as_i64), Some(24000));
+
+    let pack_req = format!(r#"{{"base_dir":{},"items":[{}]}}"#, crate::json::json_str(&dir.to_string_lossy()), pack_items.join(","));
+    let pack_res = parse_json(&export_reimbursement_pack_json(&pack_req).unwrap()).unwrap();
+    assert_eq!(pack_res.get("item_count").and_then(JsonValue::as_u64), Some(7));
+    assert_eq!(pack_res.get("unique_count").and_then(JsonValue::as_u64), Some(5));
+    assert_eq!(pack_res.get("duplicate_count").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(pack_res.get("total_amount_cents").and_then(JsonValue::as_i64), Some(24000));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a3_macos_retired_recorder_channel_safe_closure() {
+    let dir = temp_dir("a3_rec");
+    let eng = RecorderEngine::new();
+    assert!(eng.start_fullscreen(dir.to_str().unwrap(), false, false).is_err());
+    assert!(eng.start_region(CaptureRect { x: 0, y: 0, width: 100, height: 100 }, dir.to_str().unwrap(), false, false).is_err());
+    assert!(eng.stop().is_err());
+    assert_eq!(eng.emergency_reset(false), (false, 0));
+    eng.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a4_managed_derivative_orphan_cleanup_on_remove_clear_and_evict() {
+    let dir = temp_dir("a4_cleanup");
+    let sf = dir.join("state.json");
+    let red_dir = dir.join("redacted");
+    let sb_dir = dir.join("storyboards");
+    let ext_dir = dir.join("user_files");
+    fs::create_dir_all(&red_dir).unwrap();
+    fs::create_dir_all(&sb_dir).unwrap();
+    fs::create_dir_all(&ext_dir).unwrap();
+
+    let mut store = StateStore::load_from_path(sf.clone(), &dir);
+
+    // 记录 1：有受管脱敏图和受管故事板，将被单条移除并清理
+    let p1 = ext_dir.join("shot_one.png");
+    let red1 = red_dir.join("shot_one_已脱敏.png");
+    let sb1 = sb_dir.join("rec_one_storyboard.png");
+    fs::write(&p1, b"RAW1").unwrap();
+    fs::write(&red1, b"RED1").unwrap();
+    fs::write(&sb1, b"SB1").unwrap();
+    let mut r1 = make_record("id-1", &p1.to_string_lossy(), 1_797_200_001);
+    r1.storyboard_path = Some(sb1.to_string_lossy().into());
+    store.push_record(r1);
+
+    // 记录 2：storyboard_path 指向受管目录外的用户文件（绝不能删）
+    let p2 = ext_dir.join("shot_two.png");
+    let ext_sb = ext_dir.join("user_keep_storyboard.png");
+    fs::write(&p2, b"RAW2").unwrap();
+    fs::write(&ext_sb, b"EXT_SB").unwrap();
+    let mut r2 = make_record("id-2", &p2.to_string_lossy(), 1_797_200_002);
+    r2.storyboard_path = Some(ext_sb.to_string_lossy().into());
+    store.push_record(r2);
+
+    // 记录 3：被素材篮引用，即使从历史移除/清空也不得删受管文件
+    let p3 = ext_dir.join("shot_three.png");
+    let red3 = red_dir.join("shot_three_已脱敏.png");
+    let sb3 = sb_dir.join("rec_three_storyboard.png");
+    fs::write(&p3, b"RAW3").unwrap();
+    fs::write(&red3, b"RED3").unwrap();
+    fs::write(&sb3, b"SB3").unwrap();
+    let mut r3 = make_record("id-3", &p3.to_string_lossy(), 1_797_200_003);
+    r3.storyboard_path = Some(sb3.to_string_lossy().into());
+    store.push_record(r3);
+    store.basket.push(BasketItem {
+        id: "b3".into(), source_path: p3.to_string_lossy().into(), kind: "screenshot".into(),
+        note: "保留".into(), duration_secs: None, display_title: None, category: None,
+        content_date: None, captured_at: None, app_name: None, summary: None, ocr_text: None,
+        redacted_path: Some(red3.to_string_lossy().into()),
+        storyboard_path: Some(sb3.to_string_lossy().into()),
+        keyframe_timeline: None,
+    });
+    store.save().unwrap();
+
+    // 1. 单条删除 r1
+    assert!(store.remove_record_by_path(&p1.to_string_lossy()));
+    assert!(!red1.exists());
+    assert!(!sb1.exists());
+
+    // 2. 单条删除 r2：受管外用户文件绝不删除
+    assert!(store.remove_record_by_path(&p2.to_string_lossy()));
+    assert!(ext_sb.exists());
+
+    // 3. clear_history：r3 仍在素材篮中，其脱敏图与故事板必须保留；新增无篮子引用的 r4 必须被清理
+    let p4 = ext_dir.join("shot_four.png");
+    let red4 = red_dir.join("shot_four_已脱敏.png");
+    let sb4 = sb_dir.join("rec_four_storyboard.png");
+    fs::write(&red4, b"RED4").unwrap();
+    fs::write(&sb4, b"SB4").unwrap();
+    let mut r4 = make_record("id-4", &p4.to_string_lossy(), 1_797_200_004);
+    r4.storyboard_path = Some(sb4.to_string_lossy().into());
+    store.push_record(r4);
+
+    store.clear_history();
+    assert!(red3.exists() && sb3.exists());
+    assert!(!red4.exists() && !sb4.exists());
+    assert!(ext_sb.exists());
+
+    // 4. push_record 超过 MAX_FULL_HISTORY_ITEMS (5000) 淘汰最旧记录并联动清理
+    store.basket.clear();
+    store.save().unwrap();
+    let p_old = ext_dir.join("evict_old.png");
+    let red_old = red_dir.join("evict_old_已脱敏.png");
+    let sb_old = sb_dir.join("evict_old_storyboard.png");
+    fs::write(&red_old, b"OLD_RED").unwrap();
+    fs::write(&sb_old, b"OLD_SB").unwrap();
+    let mut oldest = make_record("evict-0", &p_old.to_string_lossy(), 1_700_000_000);
+    oldest.storyboard_path = Some(sb_old.to_string_lossy().into());
+    store.full_history.push(oldest);
+    for idx in 1..=MAX_FULL_HISTORY_ITEMS as u64 {
+        store.full_history.push(make_record(
+            &format!("keep-{idx}"),
+            &ext_dir.join(format!("keep_{idx}.png")).to_string_lossy(),
+            1_790_000_000 + idx,
+        ));
+    }
+    store.push_record(make_record("newest", &ext_dir.join("newest.png").to_string_lossy(), 1_799_000_000));
+    assert_eq!(store.full_history.len(), MAX_FULL_HISTORY_ITEMS);
+    assert!(!red_old.exists() && !sb_old.exists());
+
+    // 5. load_from_path 超过 MAX_FULL_HISTORY_ITEMS 截断淘汰也触发清理
+    let p_load = ext_dir.join("load_evict.png");
+    let red_load = red_dir.join("load_evict_已脱敏.png");
+    let sb_load = sb_dir.join("load_evict_storyboard.png");
+    fs::write(&red_load, b"LOAD_RED").unwrap();
+    fs::write(&sb_load, b"LOAD_SB").unwrap();
+    let mut idx_buf = String::new();
+    let mut rec_load = make_record("load-evict", &p_load.to_string_lossy(), 1_600_000_000);
+    rec_load.storyboard_path = Some(sb_load.to_string_lossy().into());
+    idx_buf.push_str(&rec_load.to_json());
+    idx_buf.push('\n');
+    for idx in 1..=MAX_FULL_HISTORY_ITEMS as u64 {
+        idx_buf.push_str(&make_record(&format!("ld-{idx}"), &ext_dir.join(format!("ld_{idx}.png")).to_string_lossy(), 1_790_000_000 + idx).to_json());
+        idx_buf.push('\n');
+    }
+    fs::write(dir.join("history_index.jsonl"), idx_buf.as_bytes()).unwrap();
+    let loaded = StateStore::load_from_path(sf, &dir);
+    assert_eq!(loaded.full_history.len(), MAX_FULL_HISTORY_ITEMS);
+    assert!(!red_load.exists() && !sb_load.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a5_search_history_large_limit_up_to_5000() {
+    let dir = temp_dir("a5_limit");
+    let sf = dir.join("state.json");
+    let mut store = StateStore::load_from_path(sf, &dir);
+    for idx in 1..=650u64 {
+        store.full_history.push(make_record(&format!("id-{idx}"), &format!("/tmp/l_{idx}.png"), 1_797_300_000 + idx));
+    }
+
+    // limit == 0 默认 60
+    let def_res = parse_json(&store.search_history("", None, None, None, 0)).unwrap();
+    assert_eq!(def_res.get("matched_count").and_then(JsonValue::as_u64), Some(650));
+    assert_eq!(def_res.get("items").and_then(JsonValue::as_array).map(|a| a.len()), Some(60));
+
+    // limit == 5000 允许突破旧 500 上限返回全量 650 条
+    let full_res = parse_json(&store.search_history("", None, None, None, MAX_FULL_HISTORY_ITEMS)).unwrap();
+    assert_eq!(full_res.get("items").and_then(JsonValue::as_array).map(|a| a.len()), Some(650));
+
+    unsafe {
+        let q = CString::new(r#"{"limit":5000}"#).unwrap();
+        let res = parse_json(&read_free(cf_search_history_json(q.as_ptr()))).unwrap();
+        assert_eq!(res.get("ok").and_then(JsonValue::as_bool), Some(true));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn b2_sensitive_box_exact_block_char_indices_and_dynamic_padding() {
+    let e = ep(2026, 12, 8, 16, 0);
+    // 第 0 块为空白（校验不会错移下标），第 1 块为普通标题，第 2 块包含中英文混合敏感信息
+    let block2_text = "  联系手机：138 1234 5678 邮箱：alice@example.com";
+    let req = format!(
+        r#"{{"original_filename":"b2.png","captured_epoch":{e},"blocks":[
+            {{"text":"   ","x":0.05,"y":0.90,"w":0.10,"h":0.02}},
+            {{"text":"账号安全设置","x":0.10,"y":0.80,"w":0.30,"h":0.04}},
+            {{"text":{},"x":0.10,"y":0.60,"w":0.80,"h":0.03}}
+        ]}}"#,
+        crate::json::json_str(block2_text)
+    );
+    let out = parse_json(&analyze_text_layout_json(&req).unwrap()).unwrap();
+    let boxes = out.get("sensitive_boxes").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(boxes.len(), 2);
+
+    let chars: Vec<char> = block2_text.chars().collect();
+    let phone_box = boxes.iter().find(|b| str_of(b, "kind") == Some("phone")).unwrap();
+    assert_eq!(phone_box.get("block_index").and_then(JsonValue::as_u64), Some(2));
+    let ps = phone_box.get("char_start").and_then(JsonValue::as_u64).unwrap() as usize;
+    let pe = phone_box.get("char_end").and_then(JsonValue::as_u64).unwrap() as usize;
+    let phone_slice: String = chars[ps..pe].iter().collect();
+    assert_eq!(phone_slice, "138 1234 5678");
+
+    let email_box = boxes.iter().find(|b| str_of(b, "kind") == Some("email")).unwrap();
+    assert_eq!(email_box.get("block_index").and_then(JsonValue::as_u64), Some(2));
+    let es = email_box.get("char_start").and_then(JsonValue::as_u64).unwrap() as usize;
+    let ee = email_box.get("char_end").and_then(JsonValue::as_u64).unwrap() as usize;
+    let email_slice: String = chars[es..ee].iter().collect();
+    assert_eq!(email_slice, "alice@example.com");
+
+    // 校验动态安全边距 >= 0.008 且严格钳位在 [0.0, 1.0]
+    let narrow_blocks = vec![OcrTextBlock {
+        text: "alice@example.com".into(),
+        x: 0.002, y: 0.5, w: 0.40, h: 0.03, confidence: 0.99,
+    }];
+    let narrow_boxes = detect_sensitive_boxes(&narrow_blocks);
+    assert_eq!(narrow_boxes.len(), 1);
+    assert_eq!(narrow_boxes[0].block_index, 0);
+    assert_eq!(narrow_boxes[0].char_start, 0);
+    assert_eq!(narrow_boxes[0].char_end, 17);
+    assert!(narrow_boxes[0].x >= 0.0 && narrow_boxes[0].x + narrow_boxes[0].w <= 1.0);
+    // 原 x=0.002 - 动态边距(>0.008) 应钳位至 0.0，且右侧外扩 >= 0.008
+    assert!((narrow_boxes[0].x - 0.0).abs() < 1e-9);
+    assert!(narrow_boxes[0].w > 0.408);
 }

@@ -7,6 +7,7 @@ use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 
 use crate::analyzer::sanitize_title;
+use crate::config::invoice_dedup_key;
 use crate::json::{json_str, parse_json, JsonValue};
 use crate::platform::{epoch_to_local_datetime, now_epoch_secs, now_local_timestamp};
 
@@ -283,19 +284,16 @@ pub fn export_reimbursement_pack_json(input_json: &str) -> Result<String, String
     for (idx, it) in valid.iter().enumerate() {
         let src_str = opt_s(it, "source_path").unwrap_or("");
         let src = Path::new(src_str);
-        let date = opt_s(it, "content_date").or_else(|| opt_s(it, "captured_at")).unwrap_or("未标注日期");
+        let content_date = opt_s(it, "content_date");
+        let date = content_date.or_else(|| opt_s(it, "captured_at")).unwrap_or("未标注日期");
         let category = opt_s(it, "category").unwrap_or("发票");
-        let subj = opt_s(it, "display_title").or_else(|| opt_s(it, "summary")).unwrap_or("凭证");
+        let display_title = opt_s(it, "display_title");
+        let summary = opt_s(it, "summary");
+        let subj = display_title.or(summary).unwrap_or("凭证");
         let amount_cents = it.get("amount_cents").and_then(JsonValue::as_i64);
         let invoice_no = opt_s(it, "invoice_no");
 
-        let dedup_key = if let Some(no) = invoice_no {
-            Some(format!("no:{no}"))
-        } else if let Some(c) = amount_cents {
-            Some(format!("da:{date}:{c}"))
-        } else {
-            None
-        };
+        let dedup_key = invoice_dedup_key(invoice_no, content_date, display_title, summary, amount_cents);
         let is_dup = dedup_key.as_ref().is_some_and(|k| !seen_keys.insert(k.clone()));
         let dup_label = if is_dup {
             duplicate_count += 1;

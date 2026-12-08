@@ -3,7 +3,10 @@ use std::io::{self, BufRead, Write};
 use std::sync::Mutex;
 
 use crate::bundle::{export_basket_json, export_bug_report_json};
-use crate::config::{BasketItem, CaptureRecord, StateStore};
+use crate::config::{
+    invoice_dedup_key, is_invoice_record, BasketItem, CaptureRecord, StateStore,
+    MAX_FULL_HISTORY_ITEMS,
+};
 use crate::json::{json_opt_str, json_str, parse_json, JsonValue};
 use crate::platform::epoch_to_local_datetime;
 
@@ -64,15 +67,17 @@ fn invoice_summary_json(store: &StateStore, query: &str, month: Option<&str>, li
         .filter(|t| !t.is_empty())
         .collect();
     let month_filter = month.map(str::trim).filter(|s| !s.is_empty());
-    let eff_limit = if limit == 0 { 100 } else { limit.min(500) };
+    let eff_limit = if limit == 0 { 100 } else { limit.min(MAX_FULL_HISTORY_ITEMS) };
 
     let matched: Vec<&CaptureRecord> = store
         .full_history
         .iter()
         .filter(|rec| {
-            let is_inv = matches!(rec.category.as_deref(), Some("发票" | "付款" | "账单" | "订单"))
-                || rec.invoice_no.is_some()
-                || rec.amount_cents.is_some();
+            let is_inv = is_invoice_record(
+                rec.category.as_deref(),
+                rec.invoice_no.as_deref(),
+                rec.amount_cents,
+            );
             if !is_inv {
                 return false;
             }
@@ -114,13 +119,13 @@ fn invoice_summary_json(store: &StateStore, query: &str, month: Option<&str>, li
     let mut total_cents: i64 = 0;
 
     for rec in &matched {
-        let key = if let Some(no) = rec.invoice_no.as_deref().filter(|s| !s.is_empty()) {
-            Some(format!("no:{no}"))
-        } else if let Some(c) = rec.amount_cents {
-            Some(format!("da:{}:{c}", rec.content_date.as_deref().unwrap_or("")))
-        } else {
-            None
-        };
+        let key = invoice_dedup_key(
+            rec.invoice_no.as_deref(),
+            rec.content_date.as_deref(),
+            rec.display_title.as_deref(),
+            rec.summary.as_deref(),
+            rec.amount_cents,
+        );
         if let Some(k) = key {
             if !seen.insert(k) {
                 duplicate_count += 1;
@@ -281,6 +286,7 @@ pub fn handle_mcp_request(store: &Mutex<StateStore>, line: &str) -> Option<Strin
             let Some(name) = params.get("name").and_then(JsonValue::as_str) else {
                 return Some(rpc_err(Some(id), -32602, "tools/call 缺少 name 参数"));
             };
+            store.lock().unwrap_or_else(|e| e.into_inner()).sync_from_disk_if_changed();
             let args = params.get("arguments").unwrap_or(&empty_obj);
             let res = match execute_tool(store, name, args) {
                 Ok(out) => tool_text_result(&out, false),
@@ -293,10 +299,14 @@ pub fn handle_mcp_request(store: &Mutex<StateStore>, line: &str) -> Option<Strin
             let Some(uri) = params.get("uri").and_then(JsonValue::as_str) else {
                 return Some(rpc_err(Some(id), -32602, "resources/read 缺少 uri 参数"));
             };
-            let text = match uri {
-                "controlforge://basket" => store.lock().unwrap_or_else(|e| e.into_inner()).basket_to_json(),
-                "controlforge://recent" => store.lock().unwrap_or_else(|e| e.into_inner()).history_to_json(),
-                _ => return Some(rpc_err(Some(id), -32602, &format!("未知资源 URI: {uri}"))),
+            let text = {
+                let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
+                s.sync_from_disk_if_changed();
+                match uri {
+                    "controlforge://basket" => s.basket_to_json(),
+                    "controlforge://recent" => s.history_to_json(),
+                    _ => return Some(rpc_err(Some(id), -32602, &format!("未知资源 URI: {uri}"))),
+                }
             };
             let res = format!(
                 "{{\"contents\":[{{\"uri\":{},\"mimeType\":\"application/json\",\"text\":{}}}]}}",
@@ -378,6 +388,7 @@ pub fn run_cli_json(store: &Mutex<StateStore>, args_json: &str) -> Result<String
         .or_else(|| opt_str_param(&obj, "cmd"))
         .ok_or("缺少 command 参数")?;
     let args = obj.get("params").unwrap_or(&obj);
+    store.lock().unwrap_or_else(|e| e.into_inner()).sync_from_disk_if_changed();
 
     match cmd.as_str() {
         "latest" => execute_tool(store, "get_latest_capture", args),

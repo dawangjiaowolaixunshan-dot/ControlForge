@@ -71,7 +71,7 @@ mod macos_engine {
     use std::fs;
     use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::Child;
     use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -111,12 +111,11 @@ mod macos_engine {
 
     impl RecorderEngine {
         pub fn new() -> Self {
-            let spawner: SpawnFn = Arc::new(|args| {
-                Command::new("/usr/sbin/screencapture").args(args)
-                    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-                    .spawn().map_err(|e| format!("启动系统录屏引擎失败: {e}"))
+            // macOS 全屏与选区录屏已由 Swift 侧 ScreenCaptureKit 接管，收口旧版 screencapture -v 命令通道与空闲看门狗
+            let spawner: SpawnFn = Arc::new(|_| {
+                Err("macOS 全屏与选区录屏已由 ScreenCaptureKit 原生接管，旧版命令行录屏路径已收口".into())
             });
-            Self::with_custom_spawner(spawner, Duration::from_millis(4500), Duration::from_millis(180), true)
+            Self::with_custom_spawner(spawner, Duration::from_millis(4500), Duration::from_millis(180), false)
         }
 
         pub fn with_custom_spawner(spawner: SpawnFn, graceful_timeout: Duration, startup_probe_delay: Duration, start_watchdog: bool) -> Self {

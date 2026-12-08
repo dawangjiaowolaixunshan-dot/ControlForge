@@ -25,16 +25,19 @@ use crate::platform::{
 use crate::recorder::{CaptureRect, RecorderEngine};
 
 struct Runtime {
-    store: Mutex<StateStore>,
     recorder: RecorderEngine,
     keep_awake: KeepAwakeManager,
     wifi_device: Option<String>,
 }
 
+static STORE: OnceLock<Mutex<StateStore>> = OnceLock::new();
+fn store() -> &'static Mutex<StateStore> {
+    STORE.get_or_init(|| Mutex::new(StateStore::load_default()))
+}
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| Runtime {
-        store: Mutex::new(StateStore::load_default()),
         recorder: RecorderEngine::new(),
         keep_awake: KeepAwakeManager::new(),
         wifi_device: detect_wifi_device(),
@@ -64,7 +67,7 @@ fn json_endpoint(ptr: *const c_char, empty_err: &str, f: fn(&str) -> Result<Stri
     res_c(req_c(ptr, empty_err).and_then(|raw| f(&raw)))
 }
 
-#[no_mangle] pub extern "C" fn cf_init() { let _ = runtime(); }
+#[no_mangle] pub extern "C" fn cf_init() { let _ = store(); let _ = runtime(); }
 #[no_mangle] pub extern "C" fn cf_shutdown() { if let Some(rt) = RUNTIME.get() { rt.recorder.shutdown(); rt.keep_awake.shutdown(); } }
 #[no_mangle] pub extern "C" fn cf_string_free(ptr: *mut c_char) { if !ptr.is_null() { unsafe { let _ = CString::from_raw(ptr); } } }
 
@@ -72,7 +75,11 @@ fn json_endpoint(ptr: *const c_char, empty_err: &str, f: fn(&str) -> Result<Stri
 pub extern "C" fn cf_get_snapshot() -> *mut c_char {
     let rt = runtime();
     let (rec, keep, wifi, dark) = (rt.recorder.snapshot(true), rt.keep_awake.is_active(), get_wifi_status(rt.wifi_device.as_deref()), get_dark_mode());
-    let (cfg, hist) = { let s = rt.store.lock().unwrap_or_else(|e| e.into_inner()); (s.config.to_json(), s.history_to_json()) };
+    let (cfg, hist) = {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        (s.config.to_json(), s.history_to_json())
+    };
     into_c(format!("{{\"ok\":true,\"recorder\":{},\"keep_awake\":{keep},\"wifi\":{},\"dark_mode\":{dark},\"config\":{cfg},\"history\":{hist}}}", rec.to_json(), wifi.to_json()))
 }
 
@@ -80,28 +87,32 @@ pub extern "C" fn cf_get_snapshot() -> *mut c_char {
 pub extern "C" fn cf_get_light_snapshot() -> *mut c_char {
     let rt = runtime();
     let (rec, keep) = (rt.recorder.snapshot(false), rt.keep_awake.is_active());
-    let (cfg, hist) = { let s = rt.store.lock().unwrap_or_else(|e| e.into_inner()); (s.config.to_json(), s.history_to_json()) };
+    let (cfg, hist) = {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        (s.config.to_json(), s.history_to_json())
+    };
     into_c(format!("{{\"ok\":true,\"recorder\":{},\"keep_awake\":{keep},\"config\":{cfg},\"history\":{hist}}}", rec.to_json()))
 }
 
 #[no_mangle]
 pub extern "C" fn cf_start_recording_fullscreen(with_mic: bool, show_clicks: bool) -> *mut c_char {
     let rt = runtime();
-    let dir = rt.store.lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
+    let dir = store().lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
     res_c(rt.recorder.start_fullscreen(&dir, with_mic, show_clicks).map(|s| ok_json("全屏录屏已开始", &format!("\"recorder\":{}", s.to_json()))))
 }
 
 #[no_mangle]
 pub extern "C" fn cf_start_recording_fullscreen_display(display_index: u32, with_mic: bool, show_clicks: bool) -> *mut c_char {
     let rt = runtime();
-    let dir = rt.store.lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
+    let dir = store().lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
     res_c(rt.recorder.start_fullscreen_on_display(display_index, &dir, with_mic, show_clicks).map(|s| ok_json("全屏录屏已开始", &format!("\"recorder\":{}", s.to_json()))))
 }
 
 #[no_mangle]
 pub extern "C" fn cf_start_recording_region(x: i32, y: i32, width: i32, height: i32, with_mic: bool, show_clicks: bool) -> *mut c_char {
     let rt = runtime();
-    let dir = rt.store.lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
+    let dir = store().lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
     res_c(rt.recorder.start_region(CaptureRect { x, y, width, height }, &dir, with_mic, show_clicks).map(|s| ok_json("选区录屏已开始", &format!("\"recorder\":{}", s.to_json()))))
 }
 
@@ -111,7 +122,9 @@ pub extern "C" fn cf_stop_recording() -> *mut c_char {
     res_c(rt.recorder.stop().map(|out| {
         if let Some(ref path) = out.path {
             let ep = now_epoch_secs();
-            rt.store.lock().unwrap_or_else(|e| e.into_inner()).push_record(CaptureRecord {
+            let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+            s.sync_from_disk_if_changed();
+            s.push_record(CaptureRecord {
                 id: format!("rec-{ep}"), kind: "recording".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: Some(out.duration_secs),
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
@@ -138,14 +151,19 @@ pub extern "C" fn cf_emergency_reset_recording() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
-    let rt = runtime();
     let parsed = match ScreenshotMode::from_code(mode) { Ok(m) => m, Err(e) => return into_c(err_json(&e)) };
-    let (dir, auto_copy) = { let s = rt.store.lock().unwrap_or_else(|e| e.into_inner()); (s.config.screenshot_dir.clone(), s.config.auto_copy_screenshot) };
+    let (dir, auto_copy) = {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        (s.config.screenshot_dir.clone(), s.config.auto_copy_screenshot)
+    };
     res_c(capture_screenshot(parsed, &dir).map(|out| {
         if out.cancelled { return ok_json("已取消截屏", &format!("\"cancelled\":true,\"path\":null,\"auto_copy\":{auto_copy}")); }
         if let Some(ref path) = out.path {
             let ep = now_epoch_secs();
-            rt.store.lock().unwrap_or_else(|e| e.into_inner()).push_record(CaptureRecord {
+            let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+            s.sync_from_disk_if_changed();
+            s.push_record(CaptureRecord {
                 id: format!("shot-{ep}"), kind: "screenshot".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: None,
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
@@ -172,7 +190,9 @@ pub extern "C" fn cf_register_capture_record(kind: *const c_char, mode: *const c
         let (k, m, p) = (req_c(kind, "记录参数为空")?, req_c(mode, "记录参数为空")?, req_c(path, "记录参数为空")?);
         let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
         let ep = now_epoch_secs();
-        runtime().store.lock().unwrap_or_else(|e| e.into_inner()).push_record(CaptureRecord {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        s.push_record(CaptureRecord {
             id: format!("ext-{ep}"), kind: k, mode: m, path: p.clone(), created_at_epoch: ep, size_bytes: size,
             duration_secs: (duration_secs >= 0).then_some(duration_secs as u64),
             display_title: None, content_date: None, category: None, app_name: None, summary: None,
@@ -189,7 +209,9 @@ pub extern "C" fn cf_remove_history_item(path: *const c_char, delete_file: bool)
     res_c(opt_c(path, false).and_then(|p| {
         let p = p.ok_or("路径为空")?;
         if delete_file { let _ = std::fs::remove_file(&p); }
-        let removed = runtime().store.lock().unwrap_or_else(|e| e.into_inner()).remove_record_by_path(&p);
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        let removed = s.remove_record_by_path(&p);
         Ok(ok_json(if delete_file { "已删除文件并移除记录" } else { "已从最近记录移除" }, &format!("\"removed\":{removed}")))
     }))
 }
@@ -212,7 +234,8 @@ pub extern "C" fn cf_set_dark_mode(enabled: bool) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn cf_update_config(config_json: *const c_char) -> *mut c_char {
     res_c(req_c(config_json, "配置参数为空").and_then(|raw| {
-        let mut s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
         s.config.apply_json_patch(&raw)?;
         s.save()?;
         Ok(ok_json("配置已保存", &format!("\"config\":{}", s.config.to_json())))
@@ -221,7 +244,9 @@ pub extern "C" fn cf_update_config(config_json: *const c_char) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn cf_clear_history() -> *mut c_char {
-    runtime().store.lock().unwrap_or_else(|e| e.into_inner()).clear_history();
+    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+    s.sync_from_disk_if_changed();
+    s.clear_history();
     into_c(ok_json("最近记录已清空", ""))
 }
 
@@ -235,7 +260,9 @@ pub extern "C" fn cf_update_capture_metadata(
         let new_p = opt_c(new_path, false)?;
         let target = new_p.as_deref().unwrap_or(&old);
         let size = std::fs::metadata(target).ok().map(|m| m.len()).filter(|&n| n > 0);
-        let updated = runtime().store.lock().unwrap_or_else(|e| e.into_inner()).update_record_metadata(
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        let updated = s.update_record_metadata(
             &old, new_p.as_deref(), size, opt_c(display_title, true)?, opt_c(content_date, true)?,
             opt_c(category, true)?, opt_c(app_name, true)?, opt_c(summary, true)?,
         )?;
@@ -261,22 +288,25 @@ pub extern "C" fn cf_search_history_json(query_json: *const c_char) -> *mut c_ch
         let cat = opt("category");
         let month = opt("month");
         let kind = opt("kind");
-        let limit = root.get("limit").and_then(JsonValue::as_u64).unwrap_or(50) as usize;
-        let s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = root.get("limit").and_then(JsonValue::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX)).unwrap_or(0);
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
         Ok(s.search_history(&q, cat.as_deref(), month.as_deref(), kind.as_deref(), limit))
     }))
 }
 
 #[no_mangle]
 pub extern "C" fn cf_get_basket_json() -> *mut c_char {
-    let s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+    s.sync_from_disk_if_changed();
     into_c(format!("{{\"ok\":true,\"count\":{},\"items\":{}}}", s.basket.len(), s.basket_to_json()))
 }
 
 #[no_mangle]
 pub extern "C" fn cf_save_basket_json(basket_json: *const c_char) -> *mut c_char {
     res_c(req_c(basket_json, "素材篮 JSON 为空").and_then(|raw| {
-        let mut s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
         s.replace_basket_from_json(&raw)?;
         Ok(ok_json("素材篮已保存", &format!("\"count\":{}", s.basket.len())))
     }))
@@ -291,7 +321,9 @@ pub extern "C" fn cf_update_capture_metadata_json(payload_json: *const c_char) -
         let new_p = opt("new_path");
         let target = new_p.as_deref().unwrap_or(&old);
         let size = std::fs::metadata(target).ok().map(|m| m.len()).filter(|&n| n > 0);
-        let updated = runtime().store.lock().unwrap_or_else(|e| e.into_inner()).update_record_metadata_ext(
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.sync_from_disk_if_changed();
+        let updated = s.update_record_metadata_ext(
             &old,
             new_p.as_deref(),
             size,
@@ -317,10 +349,10 @@ pub extern "C" fn cf_update_capture_metadata_json(payload_json: *const c_char) -
 
 #[no_mangle]
 pub extern "C" fn cf_run_mcp_stdio() -> i32 {
-    run_mcp_stdio(&runtime().store)
+    run_mcp_stdio(store())
 }
 
 #[no_mangle]
 pub extern "C" fn cf_run_cli_json(args_json: *const c_char) -> *mut c_char {
-    res_c(req_c(args_json, "CLI 参数 JSON 为空").and_then(|raw| run_cli_json(&runtime().store, &raw)))
+    res_c(req_c(args_json, "CLI 参数 JSON 为空").and_then(|raw| run_cli_json(store(), &raw)))
 }

@@ -70,14 +70,18 @@ pub struct SensitiveBox {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    pub block_index: usize,
+    pub char_start: usize,
+    pub char_end: usize,
 }
 
 impl SensitiveBox {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"kind\":{},\"label\":{},\"masked_preview\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+            "{{\"kind\":{},\"label\":{},\"masked_preview\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"block_index\":{},\"char_start\":{},\"char_end\":{}}}",
             json_str(&self.kind), json_str(&self.label), json_str(&self.masked_preview),
             json_f64(self.x), json_f64(self.y), json_f64(self.w), json_f64(self.h),
+            self.block_index, self.char_start, self.char_end,
         )
     }
 }
@@ -832,6 +836,7 @@ fn extract_amount_cents(text: &str, category: &str) -> Option<i64> {
 
 fn extract_invoice_no(rows: &[LogicalRow]) -> Option<String> {
     const KWS: &[&str] = &["发票号码", "发票号", "票号", "交易单号", "商户单号"];
+    let skip_sep = |ch: char| ch.is_whitespace() || matches!(ch, ':' | '：' | '#');
     for kw in KWS {
         for row in rows {
             let mut from = 0;
@@ -839,9 +844,23 @@ fn extract_invoice_no(rows: &[LogicalRow]) -> Option<String> {
                 let abs = from + rel + kw.len();
                 let tail: Vec<char> = row.text[abs..].chars().collect();
                 let mut p = 0;
-                while p < tail.len() && (tail[p].is_whitespace() || matches!(tail[p], ':' | '：' | '#' | 'N' | 'o' | '.')) {
-                    if matches!(tail[p], 'N' | 'o') && tail.get(p + 1) != Some(&'.') && tail.get(p + 1) != Some(&':') { break; }
+                while p < tail.len() && skip_sep(tail[p]) {
                     p += 1;
+                }
+                if p + 2 <= tail.len()
+                    && tail[p].eq_ignore_ascii_case(&'n')
+                    && tail[p + 1].eq_ignore_ascii_case(&'o')
+                {
+                    let after = tail.get(p + 2).copied();
+                    if after.is_some_and(|ch| ch.is_whitespace() || matches!(ch, '.' | ':' | '：' | '#')) {
+                        p += 2;
+                        if tail.get(p) == Some(&'.') {
+                            p += 1;
+                        }
+                        while p < tail.len() && skip_sep(tail[p]) {
+                            p += 1;
+                        }
+                    }
                 }
                 let start = p;
                 while p < tail.len() && tail[p].is_ascii_alphanumeric() { p += 1; }
@@ -1218,14 +1237,18 @@ fn scan_block_sensitive(text: &str, line_ctx: &str) -> Vec<SensitiveCand> {
     kept
 }
 
-fn interpolate_sensitive_box(block: &OcrTextBlock, cand: SensitiveCand) -> SensitiveBox {
+fn interpolate_sensitive_box(block_index: usize, block: &OcrTextBlock, cand: SensitiveCand) -> SensitiveBox {
     let chars: Vec<char> = block.text.chars().collect();
+    let char_start = cand.cs.min(chars.len());
+    let char_end = cand.ce.min(chars.len());
     let total_w: f64 = chars.iter().copied().map(char_display_width).sum();
     let (x, w) = if block.w > 0.0 && total_w > 0.0 {
-        let prefix_w: f64 = chars[..cand.cs.min(chars.len())].iter().copied().map(char_display_width).sum();
-        let match_w: f64 = chars[cand.cs.min(chars.len())..cand.ce.min(chars.len())].iter().copied().map(char_display_width).sum();
-        let x0 = (block.x + block.w * (prefix_w / total_w) - 0.004).clamp(0.0, 1.0);
-        let x1 = (block.x + block.w * ((prefix_w + match_w) / total_w) + 0.004).clamp(0.0, 1.0);
+        let prefix_w: f64 = chars[..char_start].iter().copied().map(char_display_width).sum();
+        let match_w: f64 = chars[char_start..char_end].iter().copied().map(char_display_width).sum();
+        let avg_char_w = block.w / total_w;
+        let pad = (avg_char_w * 0.45).max(0.008);
+        let x0 = (block.x + block.w * (prefix_w / total_w) - pad).clamp(0.0, 1.0);
+        let x1 = (block.x + block.w * ((prefix_w + match_w) / total_w) + pad).clamp(0.0, 1.0);
         (x0, (x1 - x0).max(0.004).min(1.0 - x0))
     } else {
         let x0 = block.x.clamp(0.0, 1.0);
@@ -1238,6 +1261,9 @@ fn interpolate_sensitive_box(block: &OcrTextBlock, cand: SensitiveCand) -> Sensi
         label: cand.label.into(),
         masked_preview: cand.masked_preview,
         x, y, w, h,
+        block_index,
+        char_start,
+        char_end,
     }
 }
 
@@ -1258,7 +1284,7 @@ pub fn detect_sensitive_boxes(blocks: &[OcrTextBlock]) -> Vec<SensitiveBox> {
         let line_ctx = same_line_context(blocks, idx);
         for cand in scan_block_sensitive(&b.text, &line_ctx) {
             let pri = cand.priority;
-            all.push((pri, interpolate_sensitive_box(b, cand)));
+            all.push((pri, interpolate_sensitive_box(idx, b, cand)));
         }
     }
     all.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1511,13 +1537,13 @@ fn parse_context(v: Option<&JsonValue>) -> Option<CaptureContext> {
 }
 
 fn parse_blocks(v: Option<&JsonValue>) -> Vec<OcrTextBlock> {
-    v.and_then(JsonValue::as_array).map(|arr| arr.iter().filter_map(|it| {
-        let text = it.get("text")?.as_str()?.trim().to_string();
-        (!text.is_empty()).then(|| OcrTextBlock {
+    v.and_then(JsonValue::as_array).map(|arr| arr.iter().map(|it| {
+        let text = it.get("text").and_then(JsonValue::as_str).unwrap_or("").to_string();
+        OcrTextBlock {
             text, x: it.get("x").and_then(JsonValue::as_f64).unwrap_or(0.0), y: it.get("y").and_then(JsonValue::as_f64).unwrap_or(0.0),
             w: it.get("w").and_then(JsonValue::as_f64).unwrap_or(0.0), h: it.get("h").and_then(JsonValue::as_f64).unwrap_or(0.0),
             confidence: it.get("confidence").and_then(JsonValue::as_f64).unwrap_or(1.0).clamp(0.0, 1.0),
-        })
+        }
     }).collect()).unwrap_or_default()
 }
 

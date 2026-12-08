@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::json::{json_opt_str, json_opt_u32, json_opt_u64, json_str, parse_json, JsonValue};
 use crate::platform::{atomic_replace_file, epoch_to_local_datetime};
 
 const MAX_HISTORY_ITEMS: usize = 30;
-const MAX_FULL_HISTORY_ITEMS: usize = 5000;
+pub const MAX_FULL_HISTORY_ITEMS: usize = 5000;
 const HISTORY_INDEX_COMPACT_LINES: usize = 5500;
 
 fn json_opt_i64(input: Option<i64>) -> String {
@@ -216,10 +217,63 @@ impl BasketItem {
     }
 }
 
+pub fn is_invoice_record(
+    category: Option<&str>,
+    invoice_no: Option<&str>,
+    amount_cents: Option<i64>,
+) -> bool {
+    matches!(category.map(str::trim), Some("发票" | "付款" | "账单" | "订单"))
+        || invoice_no.is_some_and(|s| !s.trim().is_empty())
+        || amount_cents.is_some()
+}
+
+pub fn invoice_dedup_key(
+    invoice_no: Option<&str>,
+    content_date: Option<&str>,
+    display_title: Option<&str>,
+    summary: Option<&str>,
+    amount_cents: Option<i64>,
+) -> Option<String> {
+    if let Some(no) = invoice_no.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(format!("no:{no}"));
+    }
+    let cents = amount_cents?;
+    let date = content_date.map(str::trim).filter(|s| !s.is_empty())?;
+    let clean_title = |s: &str| -> String {
+        s.chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(|ch| ch.to_lowercase())
+            .take(24)
+            .collect()
+    };
+    let title_key = display_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(clean_title)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            summary
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(clean_title)
+                .filter(|s| !s.is_empty())
+        })?;
+    Some(format!("da:{date}:{title_key}:{cents}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSig {
+    mtime: Option<SystemTime>,
+    len: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct StateStore {
     state_file: PathBuf,
     index_lines: usize,
+    state_sig: Option<FileSig>,
+    index_sig: Option<FileSig>,
+    index_read_offset: u64,
     pub config: AppConfig,
     pub history: Vec<CaptureRecord>,
     pub full_history: Vec<CaptureRecord>,
@@ -236,53 +290,254 @@ impl StateStore {
         self.state_file.with_file_name("history_index.jsonl")
     }
 
+    fn read_file_sig(path: &Path) -> Option<FileSig> {
+        fs::metadata(path).ok().map(|m| FileSig {
+            mtime: m.modified().ok(),
+            len: m.len(),
+        })
+    }
+
+    fn read_file_with_sig(path: &Path) -> Option<(Vec<u8>, FileSig)> {
+        let mut f = File::open(path).ok()?;
+        let mtime = f.metadata().ok().and_then(|m| m.modified().ok());
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).ok()?;
+        let len = buf.len() as u64;
+        Some((buf, FileSig { mtime, len }))
+    }
+
     fn upsert_full_history(full: &mut Vec<CaptureRecord>, rec: CaptureRecord) {
         full.retain(|r| r.id != rec.id && r.path != rec.path);
         full.insert(0, rec);
     }
 
+    fn parse_index_bytes(bytes: &[u8], full: &mut Vec<CaptureRecord>) -> (usize, bool) {
+        let content = String::from_utf8_lossy(bytes);
+        let mut lines_count = 0usize;
+        let mut all_valid = true;
+        for line in content.lines() {
+            let t = line.trim();
+            if t.is_empty() { continue; }
+            lines_count += 1;
+            match parse_json(t).ok().and_then(|val| CaptureRecord::from_json(&val)) {
+                Some(rec) => Self::upsert_full_history(full, rec),
+                None => all_valid = false,
+            }
+        }
+        (lines_count, all_valid)
+    }
+
+    fn apply_state_bytes(&mut self, bytes: &[u8]) {
+        let content = String::from_utf8_lossy(bytes);
+        if let Ok(root) = parse_json(&content) {
+            if let Some(cfg) = root.get("config") {
+                let _ = self.config.apply_value(cfg, false, false);
+            }
+            if let Some(items) = root.get("history").and_then(JsonValue::as_array) {
+                self.history = items.iter().filter_map(CaptureRecord::from_json).take(MAX_HISTORY_ITEMS).collect();
+            }
+            if let Some(b_items) = root.get("basket").and_then(JsonValue::as_array) {
+                self.basket = b_items.iter().enumerate().filter_map(|(i, v)| BasketItem::from_json(v, i + 1)).collect();
+            }
+        }
+    }
+
+    fn sync_history_into_full_history(&mut self) {
+        for rec in self.history.iter().rev() {
+            let exists = self.full_history.iter().any(|f| f.id == rec.id || f.path == rec.path);
+            if !exists {
+                Self::upsert_full_history(&mut self.full_history, rec.clone());
+            }
+        }
+    }
+
+    fn managed_redacted_candidate(&self, rec_path: &str) -> Option<PathBuf> {
+        let base_dir = self.state_file.parent()?;
+        let stem = Path::new(rec_path).file_stem()?.to_str()?.trim();
+        if stem.is_empty() { return None; }
+        Some(base_dir.join("redacted").join(format!("{stem}_已脱敏.png")))
+    }
+
+    fn collect_referenced_managed_paths(&self) -> BTreeSet<PathBuf> {
+        let mut refs = BTreeSet::new();
+        let mut insert_path = |p: &Path| {
+            refs.insert(p.to_path_buf());
+            if let Ok(c) = fs::canonicalize(p) {
+                refs.insert(c);
+            }
+        };
+        for r in &self.full_history {
+            if let Some(ref sb) = r.storyboard_path {
+                insert_path(Path::new(sb));
+            }
+            if let Some(red) = self.managed_redacted_candidate(&r.path) {
+                insert_path(&red);
+            }
+        }
+        for b in &self.basket {
+            if let Some(ref sb) = b.storyboard_path {
+                insert_path(Path::new(sb));
+            }
+            if let Some(ref red) = b.redacted_path {
+                insert_path(Path::new(red));
+            }
+            if let Some(red) = self.managed_redacted_candidate(&b.source_path) {
+                insert_path(&red);
+            }
+        }
+        refs
+    }
+
+    fn remove_managed_file_if_unreferenced(
+        &self,
+        candidate: &Path,
+        managed_subdir: &str,
+        referenced: &BTreeSet<PathBuf>,
+    ) {
+        let Some(base_dir) = self.state_file.parent() else { return; };
+        let managed_dir = base_dir.join(managed_subdir);
+        let Ok(canon_dir) = fs::canonicalize(&managed_dir) else { return; };
+        let Ok(meta) = fs::symlink_metadata(candidate) else { return; };
+        if !meta.file_type().is_file() {
+            return;
+        }
+        let Ok(canon_file) = fs::canonicalize(candidate) else { return; };
+        if !canon_file.starts_with(&canon_dir) || canon_file == canon_dir {
+            return;
+        }
+        if referenced.contains(candidate) || referenced.contains(&canon_file) {
+            return;
+        }
+        let _ = fs::remove_file(&canon_file);
+    }
+
+    fn cleanup_managed_derivatives(&self, evicted: &[CaptureRecord]) {
+        if evicted.is_empty() { return; }
+        let referenced = self.collect_referenced_managed_paths();
+        for rec in evicted {
+            if let Some(ref sb) = rec.storyboard_path {
+                self.remove_managed_file_if_unreferenced(Path::new(sb), "storyboards", &referenced);
+            }
+            if let Some(red) = self.managed_redacted_candidate(&rec.path) {
+                self.remove_managed_file_if_unreferenced(&red, "redacted", &referenced);
+            }
+        }
+    }
+
     pub fn load_from_path(state_file: PathBuf, home: &Path) -> Self {
         let mut store = Self {
             state_file, index_lines: 0,
+            state_sig: None, index_sig: None, index_read_offset: 0,
             config: AppConfig::default_for_home(home),
             history: Vec::new(), full_history: Vec::new(), basket: Vec::new(),
         };
 
         let idx_path = store.history_index_path();
-        if let Ok(content) = fs::read_to_string(&idx_path) {
-            let mut lines_count = 0usize;
-            for line in content.lines() {
-                let t = line.trim();
-                if t.is_empty() { continue; }
-                lines_count += 1;
-                if let Ok(val) = parse_json(t) {
-                    if let Some(rec) = CaptureRecord::from_json(&val) {
-                        Self::upsert_full_history(&mut store.full_history, rec);
-                    }
-                }
-            }
-            store.index_lines = lines_count;
+        if let Some((bytes, sig)) = Self::read_file_with_sig(&idx_path) {
+            store.index_lines = Self::parse_index_bytes(&bytes, &mut store.full_history).0;
+            store.index_read_offset = sig.len;
+            store.index_sig = Some(sig);
         }
 
-        if let Ok(Ok(root)) = fs::read_to_string(&store.state_file).map(|c| parse_json(&c)) {
-            if let Some(cfg) = root.get("config") { let _ = store.config.apply_value(cfg, false, false); }
-            if let Some(items) = root.get("history").and_then(JsonValue::as_array) {
-                store.history = items.iter().filter_map(CaptureRecord::from_json).take(MAX_HISTORY_ITEMS).collect();
-                for rec in store.history.iter().rev() {
-                    let exists = store.full_history.iter().any(|f| f.id == rec.id || f.path == rec.path);
-                    if !exists {
-                        Self::upsert_full_history(&mut store.full_history, rec.clone());
-                    }
-                }
-            }
-            if let Some(b_items) = root.get("basket").and_then(JsonValue::as_array) {
-                store.basket = b_items.iter().enumerate().filter_map(|(i, v)| BasketItem::from_json(v, i + 1)).collect();
-            }
+        if let Some((bytes, sig)) = Self::read_file_with_sig(&store.state_file) {
+            store.apply_state_bytes(&bytes);
+            store.state_sig = Some(sig);
+            store.sync_history_into_full_history();
         }
 
         store.full_history.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
-        store.full_history.truncate(MAX_FULL_HISTORY_ITEMS);
+        if store.full_history.len() > MAX_FULL_HISTORY_ITEMS {
+            let evicted: Vec<CaptureRecord> = store.full_history.drain(MAX_FULL_HISTORY_ITEMS..).collect();
+            store.cleanup_managed_derivatives(&evicted);
+        }
         store
+    }
+
+    pub fn sync_from_disk_if_changed(&mut self) {
+        let cur_state_sig = Self::read_file_sig(&self.state_file);
+        let state_changed = cur_state_sig != self.state_sig;
+        if state_changed {
+            if cur_state_sig.is_some() {
+                if let Some((bytes, sig)) = Self::read_file_with_sig(&self.state_file) {
+                    self.apply_state_bytes(&bytes);
+                    self.state_sig = Some(sig);
+                }
+            } else {
+                self.state_sig = None;
+            }
+        }
+
+        let idx_path = self.history_index_path();
+        let cur_idx_sig = Self::read_file_sig(&idx_path);
+        let mut index_reloaded_full = false;
+        let mut index_updated = false;
+
+        match cur_idx_sig {
+            None => {
+                if self.index_sig.is_some() || self.index_read_offset > 0 || state_changed {
+                    self.full_history.clear();
+                    self.index_lines = 0;
+                    self.index_read_offset = 0;
+                    self.index_sig = None;
+                    index_reloaded_full = true;
+                }
+            }
+            Some(cur_sig) => {
+                let mut need_full_reload = false;
+                if cur_sig.len > self.index_read_offset {
+                    if let Ok(mut f) = File::open(&idx_path) {
+                        let mtime = f.metadata().ok().and_then(|m| m.modified().ok()).or(cur_sig.mtime);
+                        let probe_start = self.index_read_offset.saturating_sub(1);
+                        if f.seek(SeekFrom::Start(probe_start)).is_ok() {
+                            let mut buf = Vec::new();
+                            if f.read_to_end(&mut buf).is_ok() {
+                                let boundary_ok = self.index_read_offset == 0 || buf.first() == Some(&b'\n');
+                                let tail = if self.index_read_offset > 0 && !buf.is_empty() { &buf[1..] } else { &buf[..] };
+                                if boundary_ok {
+                                    let (added, all_valid) = Self::parse_index_bytes(tail, &mut self.full_history);
+                                    if all_valid {
+                                        self.index_lines += added;
+                                        self.index_read_offset = probe_start + buf.len() as u64;
+                                        self.index_sig = Some(FileSig { mtime, len: self.index_read_offset });
+                                        index_updated = true;
+                                    } else {
+                                        need_full_reload = true;
+                                    }
+                                } else {
+                                    need_full_reload = true;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let shrank = cur_sig.len < self.index_read_offset;
+                    let mtime_changed = self.index_sig.as_ref().is_some_and(|p| p.mtime != cur_sig.mtime);
+                    if shrank || mtime_changed {
+                        need_full_reload = true;
+                    } else if self.index_sig.is_none() {
+                        self.index_sig = Some(cur_sig);
+                    }
+                }
+
+                if need_full_reload {
+                    if let Some((bytes, sig)) = Self::read_file_with_sig(&idx_path) {
+                        self.full_history.clear();
+                        self.index_lines = Self::parse_index_bytes(&bytes, &mut self.full_history).0;
+                        self.index_read_offset = sig.len;
+                        self.index_sig = Some(sig);
+                        index_reloaded_full = true;
+                    }
+                }
+            }
+        }
+
+        if state_changed || index_reloaded_full || index_updated {
+            if state_changed || index_reloaded_full {
+                self.sync_history_into_full_history();
+            }
+            self.full_history.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
+            self.full_history.truncate(MAX_FULL_HISTORY_ITEMS);
+        }
     }
 
     fn append_index_record(&mut self, rec: &CaptureRecord) -> Result<(), String> {
@@ -293,9 +548,16 @@ impl StateStore {
         let mut f = OpenOptions::new().create(true).append(true).open(&idx_path)
             .map_err(|e| format!("打开历史索引失败: {e}"))?;
         writeln!(f, "{}", rec.to_json()).map_err(|e| format!("追加历史索引失败: {e}"))?;
+        drop(f);
         self.index_lines += 1;
         if self.index_lines > HISTORY_INDEX_COMPACT_LINES {
             self.compact_index()?;
+        } else {
+            let sig = Self::read_file_sig(&idx_path);
+            if let Some(ref s) = sig {
+                self.index_read_offset = s.len;
+            }
+            self.index_sig = sig;
         }
         Ok(())
     }
@@ -315,6 +577,9 @@ impl StateStore {
         fs::write(&tmp, buf.as_bytes()).map_err(|e| format!("写入临时索引失败: {e}"))?;
         atomic_replace_file(&tmp, &idx_path)?;
         self.index_lines = self.full_history.len();
+        let sig = Self::read_file_sig(&idx_path);
+        self.index_read_offset = sig.as_ref().map(|s| s.len).unwrap_or(buf.len() as u64);
+        self.index_sig = sig;
         Ok(())
     }
 
@@ -324,18 +589,33 @@ impl StateStore {
         self.history.truncate(MAX_HISTORY_ITEMS);
         Self::upsert_full_history(&mut self.full_history, record.clone());
         self.full_history.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
-        self.full_history.truncate(MAX_FULL_HISTORY_ITEMS);
+        if self.full_history.len() > MAX_FULL_HISTORY_ITEMS {
+            let evicted: Vec<CaptureRecord> = self.full_history.drain(MAX_FULL_HISTORY_ITEMS..).collect();
+            self.cleanup_managed_derivatives(&evicted);
+        }
         let _ = self.save();
         let _ = self.append_index_record(&record);
     }
 
     pub fn remove_record_by_path(&mut self, path: &str) -> bool {
+        let mut evicted: Vec<CaptureRecord> = self
+            .full_history
+            .iter()
+            .filter(|r| r.path == path)
+            .cloned()
+            .collect();
+        for r in &self.history {
+            if r.path == path && !evicted.iter().any(|e| e.id == r.id && e.path == r.path) {
+                evicted.push(r.clone());
+            }
+        }
         let before_h = self.history.len();
         let before_f = self.full_history.len();
         self.history.retain(|r| r.path != path);
         self.full_history.retain(|r| r.path != path);
         let removed = self.history.len() != before_h || self.full_history.len() != before_f;
         if removed {
+            self.cleanup_managed_derivatives(&evicted);
             let _ = self.save();
             let _ = self.compact_index();
         }
@@ -395,8 +675,13 @@ impl StateStore {
     }
 
     pub fn clear_history(&mut self) {
-        self.history.clear();
-        self.full_history.clear();
+        let mut evicted: Vec<CaptureRecord> = std::mem::take(&mut self.full_history);
+        for r in self.history.drain(..) {
+            if !evicted.iter().any(|e| e.id == r.id && e.path == r.path) {
+                evicted.push(r);
+            }
+        }
+        self.cleanup_managed_derivatives(&evicted);
         let _ = self.save();
         let _ = self.compact_index();
     }
@@ -416,7 +701,7 @@ impl StateStore {
         self.save()
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         if let Some(parent) = self.state_file.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
         }
@@ -426,7 +711,9 @@ impl StateStore {
         );
         let tmp = self.state_file.with_extension("json.tmp");
         fs::write(&tmp, payload.as_bytes()).map_err(|e| format!("写入临时状态失败: {e}"))?;
-        atomic_replace_file(&tmp, &self.state_file)
+        atomic_replace_file(&tmp, &self.state_file)?;
+        self.state_sig = Self::read_file_sig(&self.state_file);
+        Ok(())
     }
 
     pub fn history_to_json(&self) -> String {
@@ -453,7 +740,7 @@ impl StateStore {
         let cat_filter = category.map(str::trim).filter(|s| !s.is_empty());
         let month_filter = month.map(str::trim).filter(|s| !s.is_empty());
         let kind_filter = kind.map(str::trim).filter(|s| !s.is_empty());
-        let eff_limit = if limit == 0 { 50 } else { limit.min(500) };
+        let eff_limit = if limit == 0 { 60 } else { limit.min(MAX_FULL_HISTORY_ITEMS) };
 
         let matched: Vec<&CaptureRecord> = self.full_history.iter().filter(|rec| {
             if let Some(c) = cat_filter {
@@ -493,19 +780,20 @@ impl StateStore {
         let mut seen_invoices: BTreeSet<String> = BTreeSet::new();
 
         for rec in &matched {
-            let is_inv = matches!(rec.category.as_deref(), Some("发票" | "付款" | "账单" | "订单"))
-                || rec.invoice_no.is_some()
-                || rec.amount_cents.is_some();
+            let is_inv = is_invoice_record(
+                rec.category.as_deref(),
+                rec.invoice_no.as_deref(),
+                rec.amount_cents,
+            );
             if is_inv {
                 invoice_count += 1;
-                let dedup_key = if let Some(no) = rec.invoice_no.as_deref().filter(|s| !s.is_empty()) {
-                    Some(format!("no:{no}"))
-                } else if let Some(cents) = rec.amount_cents {
-                    let date_part = rec.content_date.as_deref().unwrap_or("");
-                    Some(format!("da:{date_part}:{cents}"))
-                } else {
-                    None
-                };
+                let dedup_key = invoice_dedup_key(
+                    rec.invoice_no.as_deref(),
+                    rec.content_date.as_deref(),
+                    rec.display_title.as_deref(),
+                    rec.summary.as_deref(),
+                    rec.amount_cents,
+                );
                 if let Some(key) = dedup_key {
                     if !seen_invoices.insert(key) {
                         duplicate_invoice_count += 1;
