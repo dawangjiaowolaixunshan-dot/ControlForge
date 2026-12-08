@@ -1,5 +1,4 @@
-/// 零依赖安全 JSON 编解码工具，供 FFI 快照、规则分析与本地配置文件持久化使用。
-
+/// 零依赖安全 JSON 编解码工具，供 FFI 快照、规则分析与本地持久化使用。
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -13,61 +12,34 @@ pub enum JsonValue {
 
 impl JsonValue {
     pub fn as_str(&self) -> Option<&str> {
-        match self {
-            JsonValue::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
+        match self { Self::Str(s) => Some(s), _ => None }
     }
-
     pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            JsonValue::Bool(b) => Some(*b),
-            _ => None,
-        }
+        match self { Self::Bool(b) => Some(*b), _ => None }
     }
-
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            JsonValue::Int(n) => Some(*n),
-            JsonValue::Float(f) => {
-                if f.is_finite() && *f >= (i64::MIN as f64) && *f <= (i64::MAX as f64) {
-                    Some(*f as i64)
-                } else {
-                    None
-                }
-            }
+            Self::Int(n) => Some(*n),
+            Self::Float(f) if f.is_finite() && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 => Some(*f as i64),
             _ => None,
         }
     }
-
     pub fn as_u64(&self) -> Option<u64> {
-        self.as_i64().and_then(|v| if v >= 0 { Some(v as u64) } else { None })
+        self.as_i64().filter(|&v| v >= 0).map(|v| v as u64)
     }
-
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            JsonValue::Float(f) => {
-                if f.is_finite() {
-                    Some(*f)
-                } else {
-                    None
-                }
-            }
-            JsonValue::Int(n) => Some(*n as f64),
+            Self::Float(f) if f.is_finite() => Some(*f),
+            Self::Int(n) => Some(*n as f64),
             _ => None,
         }
     }
-
     pub fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            JsonValue::Array(items) => Some(items.as_slice()),
-            _ => None,
-        }
+        match self { Self::Array(items) => Some(items), _ => None }
     }
-
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
-            JsonValue::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            Self::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
@@ -84,317 +56,167 @@ pub fn escape_json_str(input: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0C}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
     out
 }
 
-pub fn json_str(input: &str) -> String {
-    format!("\"{}\"", escape_json_str(input))
-}
+pub fn json_str(input: &str) -> String { format!("\"{}\"", escape_json_str(input)) }
+pub fn json_opt_str(input: Option<&str>) -> String { input.map(json_str).unwrap_or_else(|| "null".into()) }
+pub fn json_opt_u64(input: Option<u64>) -> String { input.map(|v| v.to_string()).unwrap_or_else(|| "null".into()) }
+pub fn json_opt_u32(input: Option<u32>) -> String { input.map(|v| v.to_string()).unwrap_or_else(|| "null".into()) }
 
-pub fn json_opt_str(input: Option<&str>) -> String {
-    match input {
-        Some(s) => json_str(s),
-        None => "null".to_string(),
-    }
-}
-
-pub fn json_opt_u64(input: Option<u64>) -> String {
-    match input {
-        Some(v) => v.to_string(),
-        None => "null".to_string(),
-    }
-}
-
-pub fn json_opt_u32(input: Option<u32>) -> String {
-    match input {
-        Some(v) => v.to_string(),
-        None => "null".to_string(),
-    }
-}
-
-/// 格式化合法有限浮点为 JSON 数字（规避 NaN、Infinity 与 -0.0）
 pub fn json_f64(value: f64) -> String {
-    if !value.is_finite() {
-        return "0.0".to_string();
-    }
-    let normalized = if value == 0.0 { 0.0 } else { value };
-    let s = format!("{normalized:.6}");
-    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.contains('.') || !s.contains('.') {
-        if trimmed.is_empty() || trimmed == "-" {
-            "0.0".to_string()
-        } else {
-            trimmed.to_string()
-        }
-    } else {
-        format!("{trimmed}.0")
-    }
+    if !value.is_finite() { return "0.0".into(); }
+    let s = format!("{:.6}", if value == 0.0 { 0.0 } else { value });
+    let t = s.trim_end_matches('0').trim_end_matches('.');
+    if t.is_empty() || t == "-" { "0.0".into() }
+    else if t.contains('.') { t.into() } else { format!("{t}.0") }
 }
 
-pub fn ok_json(message: &str, extra_fields: &str) -> String {
-    if extra_fields.is_empty() {
-        format!("{{\"ok\":true,\"message\":{}}}", json_str(message))
-    } else {
-        format!(
-            "{{\"ok\":true,\"message\":{},{}}}",
-            json_str(message),
-            extra_fields
-        )
-    }
+pub fn ok_json(message: &str, extra: &str) -> String {
+    if extra.is_empty() { format!("{{\"ok\":true,\"message\":{}}}", json_str(message)) }
+    else { format!("{{\"ok\":true,\"message\":{},{extra}}}", json_str(message)) }
 }
-
-pub fn err_json(message: &str) -> String {
-    format!("{{\"ok\":false,\"message\":{}}}", json_str(message))
-}
+pub fn err_json(message: &str) -> String { format!("{{\"ok\":false,\"message\":{}}}", json_str(message)) }
 
 pub fn parse_json(input: &str) -> Result<JsonValue, String> {
-    let mut parser = Parser {
-        bytes: input.as_bytes(),
-        pos: 0,
-    };
-    let val = parser.parse_value()?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(format!("JSON 尾部存在多余字符（位置 {}）", parser.pos));
-    }
-    Ok(val)
+    let mut p = Parser { b: input.as_bytes(), i: 0 };
+    let v = p.val()?;
+    p.ws();
+    if p.i != p.b.len() { return Err(format!("JSON 尾部多余字符（位置 {}）", p.i)); }
+    Ok(v)
 }
 
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
+struct Parser<'a> { b: &'a [u8], i: usize }
 
 impl<'a> Parser<'a> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\n' | b'\r' | b'\t' => self.pos += 1,
-                _ => break,
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<JsonValue, String> {
-        self.skip_ws();
+    fn ws(&mut self) { while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) { self.i += 1; } }
+    fn peek(&self) -> Option<u8> { self.b.get(self.i).copied() }
+    fn val(&mut self) -> Result<JsonValue, String> {
+        self.ws();
         match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b'"') => self.parse_string().map(JsonValue::Str),
-            Some(b't') => self.expect_literal(b"true", JsonValue::Bool(true)),
-            Some(b'f') => self.expect_literal(b"false", JsonValue::Bool(false)),
-            Some(b'n') => self.expect_literal(b"null", JsonValue::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(other) => Err(format!("JSON 语法错误：意外字符 '{}'（位置 {}）", other as char, self.pos)),
-            None => Err("JSON 输入意外结束".to_string()),
+            Some(b'{') => self.obj(),
+            Some(b'[') => self.arr(),
+            Some(b'"') => self.str().map(JsonValue::Str),
+            Some(b't') => self.lit(b"true", JsonValue::Bool(true)),
+            Some(b'f') => self.lit(b"false", JsonValue::Bool(false)),
+            Some(b'n') => self.lit(b"null", JsonValue::Null),
+            Some(b'-' | b'0'..=b'9') => self.num(),
+            Some(c) => Err(format!("JSON 语法错误：意外字符 '{}'（位置 {}）", c as char, self.i)),
+            None => Err("JSON 输入意外结束".into()),
         }
     }
-
-    fn expect_literal(&mut self, lit: &[u8], value: JsonValue) -> Result<JsonValue, String> {
-        if self.bytes.len() >= self.pos + lit.len() && &self.bytes[self.pos..self.pos + lit.len()] == lit {
-            self.pos += lit.len();
-            Ok(value)
-        } else {
-            Err(format!("JSON 字面量解析失败（位置 {}）", self.pos))
-        }
+    fn lit(&mut self, lit: &[u8], v: JsonValue) -> Result<JsonValue, String> {
+        if self.b.get(self.i..self.i + lit.len()) == Some(lit) { self.i += lit.len(); Ok(v) }
+        else { Err(format!("JSON 字面量解析失败（位置 {}）", self.i)) }
     }
-
-    fn parse_number(&mut self) -> Result<JsonValue, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        let digits_start = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.pos += 1;
-        }
-        if self.pos == digits_start {
-            return Err(format!("JSON 数字格式错误（位置 {}）", start));
-        }
-
-        let mut is_float = false;
+    fn digits(&mut self) -> bool {
+        let s = self.i;
+        while matches!(self.peek(), Some(b'0'..=b'9')) { self.i += 1; }
+        self.i > s
+    }
+    fn num(&mut self) -> Result<JsonValue, String> {
+        let s = self.i;
+        if self.peek() == Some(b'-') { self.i += 1; }
+        if !self.digits() { return Err(format!("JSON 数字格式错误（位置 {s}）")); }
+        let mut flt = false;
         if self.peek() == Some(b'.') {
-            is_float = true;
-            self.pos += 1;
-            let frac_start = self.pos;
-            while let Some(b'0'..=b'9') = self.peek() {
-                self.pos += 1;
-            }
-            if self.pos == frac_start {
-                return Err(format!("JSON 小数部分格式错误（位置 {}）", start));
-            }
+            flt = true; self.i += 1;
+            if !self.digits() { return Err(format!("JSON 小数部分格式错误（位置 {s}）")); }
         }
-
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            let exp_start = self.pos;
-            while let Some(b'0'..=b'9') = self.peek() {
-                self.pos += 1;
-            }
-            if self.pos == exp_start {
-                return Err(format!("JSON 指数部分格式错误（位置 {}）", start));
-            }
+            flt = true; self.i += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) { self.i += 1; }
+            if !self.digits() { return Err(format!("JSON 指数部分格式错误（位置 {s}）")); }
         }
-
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|e| format!("UTF-8 错误: {e}"))?;
-
-        if is_float {
-            let f: f64 = slice.parse().map_err(|e| format!("浮点解析失败: {e}"))?;
-            if !f.is_finite() {
-                return Err(format!("JSON 不支持非有限浮点数: {slice}"));
-            }
-            return Ok(JsonValue::Float(f));
+        let raw = std::str::from_utf8(&self.b[s..self.i]).map_err(|e| format!("UTF-8 错误: {e}"))?;
+        if !flt {
+            if let Ok(n) = raw.parse::<i64>() { return Ok(JsonValue::Int(n)); }
         }
-
-        match slice.parse::<i64>() {
-            Ok(n) => Ok(JsonValue::Int(n)),
-            Err(_) => {
-                let f: f64 = slice.parse().map_err(|e| format!("数字解析失败: {e}"))?;
-                if !f.is_finite() {
-                    return Err(format!("JSON 数字溢出: {slice}"));
-                }
-                Ok(JsonValue::Float(f))
-            }
-        }
+        let f: f64 = raw.parse().map_err(|e| format!("数字解析失败: {e}"))?;
+        if !f.is_finite() { return Err(format!("JSON 不支持非有限浮点数: {raw}")); }
+        Ok(JsonValue::Float(f))
     }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err(format!("预期字符串引号（位置 {}）", self.pos));
-        }
-        self.pos += 1;
+    fn hex4(&mut self) -> Result<u32, String> {
+        let slice = self.b.get(self.i..self.i + 4).ok_or("JSON \\u 转义长度不足")?;
+        let s = std::str::from_utf8(slice).map_err(|_| "无效 \\u 编码")?;
+        self.i += 4;
+        u32::from_str_radix(s, 16).map_err(|_| "无效 \\u 十六进制值".into())
+    }
+    fn str(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') { return Err(format!("预期字符串引号（位置 {}）", self.i)); }
+        self.i += 1;
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                if self.pos >= self.bytes.len() {
-                    return Err("JSON 转义序列未结束".to_string());
-                }
-                let esc = self.bytes[self.pos];
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0C}'),
-                    b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err("JSON \\u 转义长度不足".to_string());
-                        }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|_| "无效 \\u 编码".to_string())?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| "无效 \\u 十六进制值".to_string())?;
-                        self.pos += 4;
-                        // 处理 UTF-16 代理对
-                        if (0xD800..=0xDBFF).contains(&code)
-                            && self.pos + 6 <= self.bytes.len()
-                            && self.bytes[self.pos] == b'\\'
-                            && self.bytes[self.pos + 1] == b'u'
-                        {
-                            let low_hex = std::str::from_utf8(&self.bytes[self.pos + 2..self.pos + 6])
-                                .map_err(|_| "无效代理对编码".to_string())?;
-                            if let Ok(low) = u32::from_str_radix(low_hex, 16) {
-                                if (0xDC00..=0xDFFF).contains(&low) {
-                                    self.pos += 6;
+        while self.i < self.b.len() {
+            match self.b[self.i] {
+                b'"' => { self.i += 1; return Ok(out); }
+                b'\\' => {
+                    self.i += 1;
+                    let esc = *self.b.get(self.i).ok_or("JSON 转义序列未结束")?;
+                    self.i += 1;
+                    match esc {
+                        b'"' => out.push('"'), b'\\' => out.push('\\'), b'/' => out.push('/'),
+                        b'n' => out.push('\n'), b'r' => out.push('\r'), b't' => out.push('\t'),
+                        b'b' => out.push('\u{08}'), b'f' => out.push('\u{0C}'),
+                        b'u' => {
+                            let code = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) && self.b.get(self.i..self.i + 2) == Some(b"\\u") {
+                                let saved = self.i;
+                                self.i += 2;
+                                if let Some(low) = self.hex4().ok().filter(|c| (0xDC00..=0xDFFF).contains(c)) {
                                     let cp = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
-                                    if let Some(ch) = char::from_u32(cp) {
-                                        out.push(ch);
-                                        continue;
-                                    }
+                                    if let Some(ch) = char::from_u32(cp) { out.push(ch); continue; }
                                 }
+                                self.i = saved;
                             }
+                            out.push(char::from_u32(code).ok_or("无效 Unicode 码点")?);
                         }
-                        let ch = char::from_u32(code).ok_or_else(|| "无效 Unicode 码点".to_string())?;
-                        out.push(ch);
+                        c => return Err(format!("不支持的转义字符 \\{}", c as char)),
                     }
-                    other => return Err(format!("不支持的转义字符 \\{}", other as char)),
                 }
-            } else {
-                // 直接提取完整 UTF-8 字符
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|e| format!("无效 UTF-8 字符串: {e}"))?;
-                let ch = rest.chars().next().ok_or_else(|| "空字符串片段".to_string())?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                _ => {
+                    let rest = std::str::from_utf8(&self.b[self.i..]).map_err(|e| format!("无效 UTF-8: {e}"))?;
+                    let ch = rest.chars().next().ok_or("空字符串片段")?;
+                    out.push(ch);
+                    self.i += ch.len_utf8();
+                }
             }
         }
-        Err("JSON 字符串缺少闭合引号".to_string())
+        Err("JSON 字符串缺少闭合引号".into())
     }
-
-    fn parse_array(&mut self) -> Result<JsonValue, String> {
-        self.pos += 1; // skip '['
+    fn arr(&mut self) -> Result<JsonValue, String> {
+        self.i += 1; self.ws();
         let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array(items));
-        }
+        if self.peek() == Some(b']') { self.i += 1; return Ok(JsonValue::Array(items)); }
         loop {
-            let val = self.parse_value()?;
-            items.push(val);
-            self.skip_ws();
+            items.push(self.val()?);
+            self.ws();
             match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Array(items));
-                }
-                _ => return Err(format!("JSON 数组缺少 ',' 或 ']'（位置 {}）", self.pos)),
+                Some(b',') => self.i += 1,
+                Some(b']') => { self.i += 1; return Ok(JsonValue::Array(items)); }
+                _ => return Err(format!("JSON 数组缺少 ',' 或 ']'（位置 {}）", self.i)),
             }
         }
     }
-
-    fn parse_object(&mut self) -> Result<JsonValue, String> {
-        self.pos += 1; // skip '{'
+    fn obj(&mut self) -> Result<JsonValue, String> {
+        self.i += 1; self.ws();
         let mut entries = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(entries));
-        }
+        if self.peek() == Some(b'}') { self.i += 1; return Ok(JsonValue::Object(entries)); }
         loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(format!("JSON 对象键后缺少 ':'（位置 {}）", self.pos));
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            entries.push((key, val));
-            self.skip_ws();
+            self.ws();
+            let k = self.str()?;
+            self.ws();
+            if self.peek() != Some(b':') { return Err(format!("JSON 对象键后缺少 ':'（位置 {}）", self.i)); }
+            self.i += 1;
+            entries.push((k, self.val()?));
+            self.ws();
             match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Object(entries));
-                }
-                _ => return Err(format!("JSON 对象缺少 ',' 或 '}}'（位置 {}）", self.pos)),
+                Some(b',') => self.i += 1,
+                Some(b'}') => { self.i += 1; return Ok(JsonValue::Object(entries)); }
+                _ => return Err(format!("JSON 对象缺少 ',' 或 '}}'（位置 {}）", self.i)),
             }
         }
     }
