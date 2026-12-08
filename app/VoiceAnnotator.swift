@@ -318,9 +318,12 @@ final class VoiceAnnotatorController {
             self?.close()
         })
         let win = NSWindow(contentViewController: NSHostingController(rootView: view))
-        win.title = "口播与涂鸦批注 · 控台"; win.styleMask = [.titled, .closable, .fullSizeContentView]
-        win.titlebarAppearsTransparent = true; win.isMovableByWindowBackground = true; win.level = .floating
-        win.setContentSize(NSSize(width: 660, height: 610)); win.center()
+        win.title = "口播与涂鸦批注 · 控台"
+        win.styleMask = [.titled, .closable, .resizable]
+        win.isMovableByWindowBackground = false
+        win.level = .floating
+        win.minSize = NSSize(width: 640, height: 580)
+        win.setContentSize(NSSize(width: 720, height: 640)); win.center()
         NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil)
         window = win
     }
@@ -339,11 +342,22 @@ private struct VoiceAnnotatorView: View {
     @State private var markups: [ImageMarkup] = []
     @State private var redoStack: [ImageMarkup] = []
     @State private var draftMarkup: ImageMarkup?
+    @State private var previewImage: NSImage
     @State private var stampText = "重点"
     @State private var alsoAddToBasket = false
 
-    private var bakedImage: NSImage { AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: markups) }
+    init(sourceImage: NSImage, speech: OnDemandSpeechRecognizer,
+         onFinish: @escaping (AnnotationStyle, [ImageMarkup], String, Bool, Bool) -> Void,
+         onCancel: @escaping () -> Void) {
+        self.sourceImage = sourceImage
+        self.speech = speech
+        self.onFinish = onFinish
+        self.onCancel = onCancel
+        _previewImage = State(initialValue: sourceImage)
+    }
+
     private var nextStepNumber: Int { markups.filter { $0.tool == .step }.count + 1 }
+    private func rebake() { previewImage = AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: markups) }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -361,11 +375,11 @@ private struct VoiceAnnotatorView: View {
                     }.buttonStyle(.plain)
                 }
                 Spacer()
-                Button { if let last = markups.popLast() { redoStack.append(last) } } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { if let last = markups.popLast() { redoStack.append(last); rebake() } } label: { Image(systemName: "arrow.uturn.backward") }
                     .keyboardShortcut("z", modifiers: .command).disabled(markups.isEmpty).controlSize(.small).help("撤销 (⌘Z)")
-                Button { if let next = redoStack.popLast() { markups.append(next) } } label: { Image(systemName: "arrow.uturn.forward") }
+                Button { if let next = redoStack.popLast() { markups.append(next); rebake() } } label: { Image(systemName: "arrow.uturn.forward") }
                     .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(redoStack.isEmpty).controlSize(.small).help("重做 (⇧⌘Z)")
-                Button("清空") { markups.removeAll(); redoStack.removeAll() }.disabled(markups.isEmpty).controlSize(.small)
+                Button("清空") { markups.removeAll(); redoStack.removeAll(); rebake() }.disabled(markups.isEmpty).controlSize(.small)
             }
 
             if activeTool == .text {
@@ -379,33 +393,32 @@ private struct VoiceAnnotatorView: View {
                 let fit = aspectFitRect(sourceImage.size, geo.size)
                 ZStack {
                     RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.10))
-                    Image(nsImage: bakedImage).resizable().frame(width: fit.width, height: fit.height).clipShape(RoundedRectangle(cornerRadius: 6)).position(x: fit.midX, y: fit.midY)
+                    Image(nsImage: previewImage).resizable().frame(width: fit.width, height: fit.height).clipShape(RoundedRectangle(cornerRadius: 6)).position(x: fit.midX, y: fit.midY)
                     if let d = draftMarkup { DraftMarkupOverlay(markup: d, imageRect: fit) }
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in
+                    MarkupInputCaptureView(
+                        enabled: activeTool != .none,
+                        onDragChanged: { startPt, curPt in
                             guard activeTool != .none, fit.width > 4, fit.height > 4 else { return }
                             if activeTool == .step || activeTool == .text { return }
-                            draftMarkup = ImageMarkup(tool: activeTool, start: norm(v.startLocation, fit), end: norm(v.location, fit))
-                        }
-                        .onEnded { v in
+                            draftMarkup = ImageMarkup(tool: activeTool, start: norm(startPt, fit), end: norm(curPt, fit))
+                        },
+                        onDragEnded: { startPt, endPt in
                             guard activeTool != .none, fit.width > 4, fit.height > 4 else { draftMarkup = nil; return }
-                            let s = norm(v.startLocation, fit), e = norm(v.location, fit)
+                            let s = norm(startPt, fit), e = norm(endPt, fit)
                             if activeTool == .step {
                                 markups.append(ImageMarkup(tool: .step, start: e, end: e, label: "\(nextStepNumber)"))
-                                redoStack.removeAll()
+                                redoStack.removeAll(); rebake()
                             } else if activeTool == .text {
                                 let txt = stampText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !txt.isEmpty { markups.append(ImageMarkup(tool: .text, start: e, end: e, label: txt)); redoStack.removeAll() }
-                            } else if hypot(e.x - s.x, e.y - s.y) > 0.012 {
-                                markups.append(ImageMarkup(tool: activeTool, start: s, end: e)); redoStack.removeAll()
+                                if !txt.isEmpty { markups.append(ImageMarkup(tool: .text, start: e, end: e, label: txt)); redoStack.removeAll(); rebake() }
+                            } else if hypot(e.x - s.x, e.y - s.y) > 0.01 {
+                                markups.append(ImageMarkup(tool: activeTool, start: s, end: e)); redoStack.removeAll(); rebake()
                             }
                             draftMarkup = nil
                         }
-                )
-            }.frame(height: 300)
+                    )
+                }
+            }.frame(minHeight: 300, maxHeight: .infinity)
 
             HStack(spacing: 10) {
                 Picker("成图风格", selection: $style) { ForEach(AnnotationStyle.allCases) { Text($0.rawValue).tag($0) } }
@@ -443,7 +456,7 @@ private struct VoiceAnnotatorView: View {
                 Button("保存并复制") { onFinish(style, markups, speech.transcript, false, alsoAddToBasket) }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
-        }.padding(15).frame(width: 660, height: 610)
+        }.padding(15).frame(minWidth: 640, minHeight: 580)
     }
 
     private func aspectFitRect(_ img: CGSize, _ box: CGSize) -> CGRect {
@@ -482,5 +495,47 @@ private struct DraftMarkupOverlay: View {
             case .step, .text, .none: break
             }
         }.allowsHitTesting(false)
+    }
+}
+
+/// 原生 AppKit 画布鼠标捕获层：彻底拦截窗口拖动并切换十字准星，保证涂鸦拖拽零干扰
+private struct MarkupInputCaptureView: NSViewRepresentable {
+    let enabled: Bool
+    let onDragChanged: (CGPoint, CGPoint) -> Void
+    let onDragEnded: (CGPoint, CGPoint) -> Void
+
+    func makeNSView(context: Context) -> CaptureNSView { CaptureNSView() }
+    func updateNSView(_ v: CaptureNSView, context: Context) {
+        v.isCaptureEnabled = enabled; v.onDragChanged = onDragChanged; v.onDragEnded = onDragEnded
+        v.window?.invalidateCursorRects(for: v)
+    }
+
+    final class CaptureNSView: NSView {
+        var isCaptureEnabled = true
+        var onDragChanged: ((CGPoint, CGPoint) -> Void)?
+        var onDragEnded: ((CGPoint, CGPoint) -> Void)?
+        private var startPt: CGPoint?
+
+        override var isFlipped: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { if isCaptureEnabled { addCursorRect(bounds, cursor: .crosshair) } }
+        override func hitTest(_ point: NSPoint) -> NSView? { isCaptureEnabled ? super.hitTest(point) : nil }
+
+        override func mouseDown(with event: NSEvent) {
+            guard isCaptureEnabled else { super.mouseDown(with: event); return }
+            let p = convert(event.locationInWindow, from: nil)
+            startPt = p
+            onDragChanged?(p, p)
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard isCaptureEnabled, let s = startPt else { return }
+            onDragChanged?(s, convert(event.locationInWindow, from: nil))
+        }
+        override func mouseUp(with event: NSEvent) {
+            guard isCaptureEnabled, let s = startPt else { return }
+            startPt = nil
+            onDragEnded?(s, convert(event.locationInWindow, from: nil))
+        }
     }
 }
