@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -11,7 +13,22 @@ using ControlForge.App.State;
 
 namespace ControlForge.App.Views;
 
-/// <summary>右下角毛玻璃主控台与设置窗口：Win11 亚克力/Win10 降级、图钉固定、历史搜索与拖拽、8 组热键改键。</summary>
+/// <summary>正数转可见性转换器，用于控制敏感信息徽标显示。</summary>
+public sealed class PositiveCountToVisibilityConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    {
+        uint u when u > 0 => Visibility.Visible,
+        int i when i > 0 => Visibility.Visible,
+        long l when l > 0 => Visibility.Visible,
+        _ => Visibility.Collapsed
+    };
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+/// <summary>右下角毛玻璃主控台与设置窗口：5000 条记忆库分类检索、财务报销汇总、素材篮 Bug 单与 MCP 配置桥。</summary>
 public partial class ControlPanelWindow : Window
 {
     private readonly ControlCenterStore _store;
@@ -28,16 +45,22 @@ public partial class ControlPanelWindow : Window
         DataContext = _store;
         SyncConfigToInputs();
         RefreshHotKeyList();
+        McpConfigPreviewBox.Text = ControlCenterStore.BuildMcpConfigSnippet();
     }
 
     public event Action<HotKeyAction>? ActionTriggered;
     public event Action? WindowScreenshotRequested;
     public event Action? BatchOrganizerRequested;
     public event Action<CaptureRecord>? ReanalyzeRecordRequested;
+    public event Action<CaptureRecord>? AnnotateRecordRequested;
+    public event Action<CaptureRecord>? PinRecordRequested;
+    public event Action<CaptureRecord>? RedactRecordRequested;
 
     public void ShowAtBottomRight()
     {
         _store.RefreshLight();
+        if (_store.SelectedCategoryFilter != "全部" || !string.IsNullOrWhiteSpace(_store.HistoryFilter))
+            _ = _store.QueryMemoryBankAsync();
         SyncConfigToInputs();
         RefreshHotKeyList();
         Rect work = SystemParameters.WorkArea;
@@ -97,7 +120,16 @@ public partial class ControlPanelWindow : Window
     private void OnSettingsToggleClick(object sender, RoutedEventArgs e)
     {
         _showingSettings = !_showingSettings;
-        if (_showingSettings) { SyncConfigToInputs(); RefreshHotKeyList(); } else CancelHotKeyCapture();
+        if (_showingSettings)
+        {
+            SyncConfigToInputs();
+            RefreshHotKeyList();
+            McpConfigPreviewBox.Text = ControlCenterStore.BuildMcpConfigSnippet();
+        }
+        else
+        {
+            CancelHotKeyCapture();
+        }
         MainViewScroll.Visibility = _showingSettings ? Visibility.Collapsed : Visibility.Visible;
         SettingsViewScroll.Visibility = _showingSettings ? Visibility.Visible : Visibility.Collapsed;
         SettingsToggleButton.Content = _showingSettings ? "返回" : "设置";
@@ -110,8 +142,25 @@ public partial class ControlPanelWindow : Window
     private void OnRecordFullscreenClick(object sender, RoutedEventArgs e) => ActionTriggered?.Invoke(HotKeyAction.ToggleRecordFullscreen);
     private void OnRecordRegionClick(object sender, RoutedEventArgs e) => ActionTriggered?.Invoke(HotKeyAction.ToggleRecordRegion);
     private void OnOcrRegionClick(object sender, RoutedEventArgs e) => ActionTriggered?.Invoke(HotKeyAction.OcrRegion);
+    private void OnAnnotateRegionClick(object sender, RoutedEventArgs e) => ActionTriggered?.Invoke(HotKeyAction.VoiceAnnotateRegion);
     private void OnEmergencyResetClick(object sender, RoutedEventArgs e) => ActionTriggered?.Invoke(HotKeyAction.EmergencyReset);
     private void OnOpenBatchOrganizerClick(object sender, RoutedEventArgs e) { if (!_isPinned) HidePanel(); BatchOrganizerRequested?.Invoke(); }
+
+    private void OnCategoryChipClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton { Tag: string cat })
+            _store.SelectedCategoryFilter = cat;
+    }
+
+    private void OnExportReimbursementClick(object sender, RoutedEventArgs e)
+    {
+        ReimbursementExportResponse resp = _store.ExportReimbursementForCurrent(openFolder: true);
+        _feedbackHud.ShowMessage(
+            resp.Ok ? $"已导出报销包（{resp.InvoiceCount} 笔）" : "导出报销包失败",
+            resp.Ok ? $"去重合计 ¥{resp.TotalAmountCents / 100.0:F2}" : (resp.Message ?? "无有效报销凭证"),
+            isError: !resp.Ok,
+            durationMs: resp.Ok ? 3600 : 2800);
+    }
 
     private void OnOpenRegionLanguageSettingsClick(object sender, RoutedEventArgs e)
     {
@@ -136,11 +185,24 @@ public partial class ControlPanelWindow : Window
     }
 
     private void OnClearHistoryClick(object sender, RoutedEventArgs e) { bool ok = _store.ClearHistory(); _feedbackHud.ShowMessage(ok ? "已清空最近记录" : "清空失败", _store.StatusMessage, !ok); }
+    private void OnAnnotateHistoryItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: CaptureRecord r }) { if (!_isPinned) HidePanel(); AnnotateRecordRequested?.Invoke(r); } }
+    private void OnPinHistoryItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: CaptureRecord r }) PinRecordRequested?.Invoke(r); }
+    private void OnRedactHistoryItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: CaptureRecord r }) RedactRecordRequested?.Invoke(r); }
     private void OnCopyHistoryItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: string p }) { bool ok = _store.CopyHistoryImageToClipboard(p); _feedbackHud.ShowMessage(ok ? "已复制到剪贴板" : "复制失败", _store.StatusMessage, !ok); } }
     private void OnReanalyzeHistoryItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: CaptureRecord r }) { _store.SetStatus($"正在后台重新识别：{r.FileName}"); ReanalyzeRecordRequested?.Invoke(r); } }
     private void OnToggleHistoryBasketClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: CaptureRecord r }) { bool added = _store.ToggleBasketItem(r); _feedbackHud.ShowMessage(added ? "已加入 AI Agent 素材篮" : "已从素材篮移出", _store.StatusMessage, isError: !added && _store.StatusMessage.Contains("不存在", StringComparison.Ordinal)); } }
     private void OnOpenHistoryItemInExplorerClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: string p } && !_store.OpenInExplorer(p)) _feedbackHud.ShowMessage("定位文件失败", _store.StatusMessage, isError: true); }
     private void OnClearBasketClick(object sender, RoutedEventArgs e) { _store.ClearBasket(); _feedbackHud.ShowMessage("已清空素材篮", "可随时从上方记录重新收集素材"); }
+
+    private void OnExportBugReportClick(object sender, RoutedEventArgs e)
+    {
+        BugReportExportResponse resp = _store.ExportBugReportFromBasket(openFolder: true);
+        _feedbackHud.ShowMessage(
+            resp.Ok ? $"已生成 Bug 复现单（{resp.ItemCount} 项）" : "生成 Bug 单失败",
+            resp.Ok ? "已复制 Markdown 到剪贴板并打开输出目录" : (resp.Message ?? "请先收集报错素材"),
+            isError: !resp.Ok,
+            durationMs: resp.Ok ? 3600 : 2800);
+    }
 
     private void OnExportVideoBasketClick(object sender, RoutedEventArgs e)
     {
@@ -151,6 +213,7 @@ public partial class ControlPanelWindow : Window
     private void OnMoveBasketItemUpClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: string id }) _store.MoveBasketItem(id, -1); }
     private void OnMoveBasketItemDownClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: string id }) _store.MoveBasketItem(id, 1); }
     private void OnRemoveBasketItemClick(object sender, RoutedEventArgs e) { if (sender is Button { Tag: string id }) _store.RemoveBasketItem(id); }
+    private void OnBasketNoteLostFocus(object sender, RoutedEventArgs e) => _ = _store.SavePersistedBasket();
 
     private void OnSaveDirectoriesClick(object sender, RoutedEventArgs e)
     {
@@ -171,11 +234,28 @@ public partial class ControlPanelWindow : Window
         });
     }
 
+    private void OnRecordingPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingConfigUi) return;
+        if (sender is RadioButton { Tag: string preset })
+        {
+            bool ok = _store.UpdateRecordingPreset(preset);
+            _feedbackHud.ShowMessage(ok ? "录屏预设已更新" : "更新预设失败", _store.StatusMessage, !ok);
+        }
+    }
+
     private void OnNamingStyleClick(object sender, RoutedEventArgs e)
     {
         if (_isSyncingConfigUi) return;
         string style = StyleKindFirstRadio.IsChecked == true ? "kind_first" : StyleContentDateFirstRadio.IsChecked == true ? "content_date_first" : "date_first";
         _ = _store.UpdateConfig(new AppConfigPatch { NamingStyle = style }, $"命名风格已切换为 {style}");
+    }
+
+    private void OnCopyMcpConfigClick(object sender, RoutedEventArgs e)
+    {
+        (bool ok, string snippet) = _store.CopyMcpConfigSnippet();
+        McpConfigPreviewBox.Text = snippet;
+        _feedbackHud.ShowMessage(ok ? "已复制 MCP 配置 JSON" : "复制失败", _store.StatusMessage, !ok, durationMs: 3200);
     }
 
     private void OnRebindHotKeyButtonClick(object sender, RoutedEventArgs e)
@@ -213,6 +293,13 @@ public partial class ControlPanelWindow : Window
             AutoCopyCheck.IsChecked = c.AutoCopyScreenshot; RecordMicCheck.IsChecked = c.RecordMicrophone;
             RecordSysAudioCheck.IsChecked = c.RecordSystemAudio; ShowClicksCheck.IsChecked = c.ShowClicksInRecording;
             AutoAnalyzeCheck.IsChecked = c.AutoAnalyzeCapture; RenameFilesCheck.IsChecked = c.RenameAnalyzedFiles;
+
+            PresetHighRadio.IsChecked = c.RecordingPreset == "high";
+            PresetBalancedRadio.IsChecked = c.RecordingPreset == "balanced";
+            PresetCompactRadio.IsChecked = c.RecordingPreset == "compact";
+            if (PresetHighRadio.IsChecked != true && PresetBalancedRadio.IsChecked != true && PresetCompactRadio.IsChecked != true)
+                PresetBalancedRadio.IsChecked = true;
+
             StyleDateFirstRadio.IsChecked = c.NamingStyle == "date_first";
             StyleKindFirstRadio.IsChecked = c.NamingStyle == "kind_first";
             StyleContentDateFirstRadio.IsChecked = c.NamingStyle == "content_date_first";

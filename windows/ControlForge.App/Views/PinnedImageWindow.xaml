@@ -1,0 +1,66 @@
+<Window x:Class="ControlForge.App.Views.PinnedImageWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="控台贴图"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        PreviewKeyDown="OnWindowPreviewKeyDown"
+        MouseLeftButtonDown="OnWindowMouseLeftButtonDown"
+        MouseWheel="OnWindowMouseWheel">
+    <Border x:Name="OuterFrame"
+            Margin="8"
+            CornerRadius="10"
+            Background="#FF141820"
+            BorderBrush="#6638BDF8"
+            BorderThickness="1.5">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="20" ShadowDepth="6" Opacity="0.55" />
+        </Border.Effect>
+        <Border.ContextMenu>
+            <ContextMenu x:Name="PinContextMenu">
+                <MenuItem Header="复制图片" Click="OnCopyImageClick" />
+                <MenuItem Header="离线识字（OCR）" Click="OnOcrImageClick" />
+                <MenuItem x:Name="LocateMenuItem" Header="定位原图" Click="OnLocateImageClick" />
+                <Separator />
+                <MenuItem Header="还原大小 (100%)" Click="OnResetScaleClick" />
+                <MenuItem Header="透明度对照">
+                    <MenuItem Header="100% 不透明" Tag="1.0" Click="OnSetOpacityClick" />
+                    <MenuItem Header="80% 轻透" Tag="0.8" Click="OnSetOpacityClick" />
+                    <MenuItem Header="55% 半透对照" Tag="0.55" Click="OnSetOpacityClick" />
+                    <MenuItem Header="40% 高透描摹" Tag="0.4" Click="OnSetOpacityClick" />
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="关闭此贴图" Click="OnCloseSingleClick" />
+                <MenuItem Header="关闭全部贴图" Click="OnCloseAllClick" />
+            </ContextMenu>
+        </Border.ContextMenu>
+        <Grid>
+            <Border CornerRadius="8" ClipToBounds="True">
+                <Image x:Name="PinnedImage"
+                       Stretch="Fill"
+                       RenderOptions.BitmapScalingMode="HighQuality" />
+            </Border>
+            <Border x:Name="ZoomBadge"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="8"
+                    Padding="8,3"
+                    CornerRadius="6"
+                    Background="#CC0F172A"
+                    BorderBrush="#4438BDF8"
+                    BorderThickness="1"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="ZoomBadgeText"
+                           Text="100%"
+                           Foreground="#E2E8F0"
+                           FontSize="11"
+                           FontWeight="SemiBold" />
+            </Border>
+        </Grid>
+    </Border>
+</Window>

@@ -24,6 +24,7 @@ public partial class App : Application
     private RecordingService? _recordingService;
     private OcrAnalysisService? _ocrAnalysisService;
     private BatchOrganizerWindow? _batchOrganizerWindow;
+    private QuickCaptureBarWindow? _quickCaptureBar;
     private RecordingHudWindow? _recordingHud;
     private FeedbackHudWindow? _feedbackHud;
     private ControlPanelWindow? _controlPanel;
@@ -63,6 +64,7 @@ public partial class App : Application
             _screenshotService = new ScreenshotService(_store);
             _recordingService = new RecordingService(_store);
             _ocrAnalysisService = new OcrAnalysisService(_store);
+            _quickCaptureBar = new QuickCaptureBarWindow(_store, _ocrAnalysisService, _feedbackHud);
             _controlPanel = new ControlPanelWindow(_store, _hotKeyService, _feedbackHud);
             _trayService = new TrayService();
 
@@ -173,6 +175,14 @@ public partial class App : Application
             _controlPanel.WindowScreenshotRequested += () => _ = ExecuteScreenshotAsync("window");
             _controlPanel.BatchOrganizerRequested += OpenBatchOrganizerWindow;
             _controlPanel.ReanalyzeRecordRequested += record => _ocrAnalysisService?.EnqueueReanalysis(record);
+            _controlPanel.AnnotateRecordRequested += record => OpenAnnotationWindow(record.Path, _store?.GetCachedSensitiveBoxes(record.Path));
+            _controlPanel.PinRecordRequested += record => OpenPinnedImageWindow(record.Path);
+            _controlPanel.RedactRecordRequested += record => _ = ExecuteRedactRecordAsync(record);
+        }
+        if (_quickCaptureBar is not null)
+        {
+            _quickCaptureBar.AnnotateRequested += (path, boxes) => OpenAnnotationWindow(path, boxes);
+            _quickCaptureBar.PinRequested += OpenPinnedImageWindow;
         }
         if (_ocrAnalysisService is not null) _ocrAnalysisService.AnalysisCompleted += OnOcrAnalysisCompleted;
         if (_recordingService is not null)
@@ -198,10 +208,7 @@ public partial class App : Application
             case HotKeyAction.ToggleRecordRegion: _ = ToggleRecordingAsync("region"); break;
             case HotKeyAction.EmergencyReset: ExecuteEmergencyReset(); break;
             case HotKeyAction.OcrRegion: _ = ExecuteRegionOcrAsync(); break;
-            case HotKeyAction.VoiceAnnotateRegion:
-                _store?.SetStatus("口播批注截屏（预留）：口播批注功能将在第二期版本提供");
-                _feedbackHud?.ShowMessage("口播批注截屏（预留）", "口播批注功能将在第二期版本提供");
-                break;
+            case HotKeyAction.VoiceAnnotateRegion: _ = ExecuteRegionAnnotateAsync(); break;
         }
     }
 
@@ -236,7 +243,7 @@ public partial class App : Application
             string hudTitle = $"截屏已保存（{result.Width}×{result.Height}{clipText}）";
             string fileName = Path.GetFileName(result.FilePath);
             _store.SetStatus($"{hudTitle} · {fileName}");
-            _feedbackHud?.ShowMessage(hudTitle, fileName);
+            _quickCaptureBar?.ShowForCapture(result.FilePath, result.Width, result.Height, result.CopiedToClipboard);
         }
         catch (Exception ex) { _store.SetStatus($"截屏出错：{ex.Message}"); _feedbackHud?.ShowMessage("截屏异常", ex.Message, isError: true); }
         finally { _isCapturingScreenshot = false; }
@@ -441,6 +448,109 @@ public partial class App : Application
         finally { _isRecognizingOcr = false; }
     }
 
+    private void OpenAnnotationWindow(string imagePath, IReadOnlyList<SensitiveBox>? sensitiveBoxes = null)
+    {
+        if (_store is null || string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            _feedbackHud?.ShowMessage("无法打开批注窗", "目标图片文件不存在", isError: true);
+            return;
+        }
+        try
+        {
+            var win = new AnnotationWindow(_store, _ocrAnalysisService, _feedbackHud, imagePath, sensitiveBoxes);
+            win.Show();
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"打开批注窗口失败：{ex.Message}");
+            _feedbackHud?.ShowMessage("打开批注窗口失败", ex.Message, isError: true);
+        }
+    }
+
+    private void OpenPinnedImageWindow(string imagePath)
+    {
+        if (_store is null || string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            _feedbackHud?.ShowMessage("钉屏失败", "目标图片文件不存在", isError: true);
+            return;
+        }
+        try
+        {
+            var win = new PinnedImageWindow(_store, _ocrAnalysisService, _feedbackHud, imagePath);
+            win.Show();
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"置顶贴图失败：{ex.Message}");
+            _feedbackHud?.ShowMessage("钉屏失败", ex.Message, isError: true);
+        }
+    }
+
+    private async Task ExecuteRegionAnnotateAsync()
+    {
+        if (_isCapturingScreenshot || _screenshotService is null || _store is null) return;
+        _isCapturingScreenshot = true;
+        try
+        {
+            await HidePanelBriefAsync();
+            ScreenshotCaptureResult result = await _screenshotService.CaptureRegionAsync();
+            if (result.Cancelled) { _store.SetStatus(result.Message); return; }
+            if (!result.Ok || string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                _store.SetStatus(result.Message);
+                _feedbackHud?.ShowMessage("批注截屏失败", result.Message, isError: true);
+                return;
+            }
+            _ = _store.RegisterCaptureRecord("screenshot", "region", result.FilePath);
+            _ocrAnalysisService?.EnqueuePostCaptureAnalysis(result.FilePath, "screenshot", "region", result.Context);
+            OpenAnnotationWindow(result.FilePath, _store.GetCachedSensitiveBoxes(result.FilePath));
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"批注截屏异常：{ex.Message}");
+            _feedbackHud?.ShowMessage("批注截屏异常", ex.Message, isError: true);
+        }
+        finally { _isCapturingScreenshot = false; }
+    }
+
+    private async Task ExecuteRedactRecordAsync(CaptureRecord record)
+    {
+        if (_store is null || string.IsNullOrWhiteSpace(record.Path) || !File.Exists(record.Path))
+        {
+            _feedbackHud?.ShowMessage("脱敏失败", "原图片文件不存在", isError: true);
+            return;
+        }
+
+        IReadOnlyList<SensitiveBox> boxes = _store.GetCachedSensitiveBoxes(record.Path);
+        if (boxes.Count == 0 && _ocrAnalysisService is not null)
+        {
+            _store.SetStatus($"正在离线检测敏感信息：{record.FileName}");
+            try
+            {
+                CaptureAnalysisResponse resp = await _ocrAnalysisService.AnalyzeMediaFileAsync(
+                    record.Path, record.Kind, record.Mode, _store.Config.NamingStyle, null, null, record.CreatedAtEpoch > 0 ? record.CreatedAtEpoch : null);
+                if (resp.SensitiveBoxes is { Count: > 0 })
+                {
+                    boxes = resp.SensitiveBoxes;
+                    _store.CacheSensitiveBoxes(record.Path, boxes);
+                }
+            }
+            catch { }
+        }
+
+        if (boxes.Count == 0)
+        {
+            _store.SetStatus("未检测到自动脱敏敏感信息，已为您打开批注窗口手动涂抹");
+            OpenAnnotationWindow(record.Path);
+            return;
+        }
+
+        (bool ok, string msg, _) = _store.RedactAndCopyImage(record.Path, boxes);
+        _feedbackHud?.ShowMessage(ok ? "已一键脱敏并复制" : "脱敏失败", msg, isError: !ok);
+    }
+
     private void OpenBatchOrganizerWindow()
     {
         if (_store is null || _ocrAnalysisService is null) return;
@@ -459,6 +569,14 @@ public partial class App : Application
 
     private void OnOcrAnalysisCompleted(CaptureAnalysisOutcome outcome) => RunOnUi(() =>
     {
+        if (outcome.Renamed)
+            _quickCaptureBar?.HandleRenamedPath(outcome.OriginalPath, outcome.FinalPath);
+        if (outcome.Response.SensitiveBoxes is { Count: > 0 } boxes)
+        {
+            _store?.CacheSensitiveBoxes(outcome.OriginalPath, boxes);
+            _store?.CacheSensitiveBoxes(outcome.FinalPath, boxes);
+            _quickCaptureBar?.UpdateSensitiveBoxes(outcome.FinalPath, boxes);
+        }
         string category = string.IsNullOrWhiteSpace(outcome.Response.Category) ? "已识别" : outcome.Response.Category!;
         string label = !string.IsNullOrWhiteSpace(outcome.Response.DisplayTitle) ? outcome.Response.DisplayTitle! : Path.GetFileName(outcome.FinalPath);
         _store?.SetStatus(outcome.Renamed ? $"已智能归档「{category}」· {Path.GetFileName(outcome.FinalPath)}" : $"已完成离线分析「{category}」· {label}");
@@ -469,6 +587,8 @@ public partial class App : Application
     private void CleanupResources()
     {
         if (_ocrAnalysisService is not null) { _ocrAnalysisService.AnalysisCompleted -= OnOcrAnalysisCompleted; _ocrAnalysisService.Dispose(); _ocrAnalysisService = null; }
+        _quickCaptureBar?.Close(); _quickCaptureBar = null;
+        PinnedImageWindow.CloseAll();
         _batchOrganizerWindow?.Close(); _batchOrganizerWindow = null;
         if (_recordingService is not null) { _recordingService.StateChanged -= OnRecordingStateChanged; _recordingService.UnexpectedStop -= OnRecordingUnexpectedStop; _recordingService.Dispose(); _recordingService = null; }
         _recordingHud?.Close(); _recordingHud = null;

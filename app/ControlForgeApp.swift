@@ -114,16 +114,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusBar() {
         guard let btn = statusItem?.button else { return }
         let keyHint = hotKeys?.label(for: .togglePanel) ?? "⌥⇧C"
-        let key = store.recorder.isRecording ? "rec:\(store.recorder.elapsed_secs)"
+        let key = store.recorder.isRecording ? "rec:\(store.recorder.elapsed_secs):\(store.isRecordingPaused)"
             : (store.transientStatusBarText.map { "b:\($0)" } ?? "idle:\(store.recorder.external_capture_count > 0):\(keyHint)")
         guard key != lastStatusKey else { return }
         lastStatusKey = key
 
         if store.recorder.isRecording {
             btn.image = nil
-            btn.attributedTitle = NSAttributedString(string: " ● \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))",
-                                                     attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)])
-            btn.toolTip = "控台：正在录屏（左键打开，右键停录）"; return
+            if store.isRecordingPaused {
+                btn.attributedTitle = NSAttributedString(string: " ❚❚ \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))",
+                                                         attributes: [.foregroundColor: NSColor.systemOrange, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)])
+                btn.toolTip = "控台：录屏已暂停（左键打开，右键继续或停录）"
+            } else {
+                btn.attributedTitle = NSAttributedString(string: " ● \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))",
+                                                         attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)])
+                btn.toolTip = "控台：正在录屏（左键打开，右键暂停或停录）"
+            }
+            return
         }
         if let badge = store.transientStatusBarText {
             btn.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "控台")
@@ -150,14 +157,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showContextMenu() {
         closePanel(force: true)
         let m = NSMenu()
-        if store.recorder.isRecording { addMenu(m, "停止并保存录屏", #selector(menuStop)) }
-        else {
+        if store.recorder.isRecording {
+            if store.isNativeSystemAudioRecording {
+                addMenu(m, store.isRecordingPaused ? "继续录屏" : "暂停录屏", #selector(menuTogglePause))
+            }
+            addMenu(m, "停止并保存录屏", #selector(menuStop))
+        } else {
+            addMenu(m, "万能冻结框选截屏（吸附/取色/分流）", #selector(menuFrozenCapture))
             addMenu(m, "极速选区截屏（\(hotKeys.label(for: .screenshotRegion))）", #selector(menuShotRegion))
             addMenu(m, "极速全屏截屏（\(hotKeys.label(for: .screenshotFullscreen))）", #selector(menuShotFull))
             addMenu(m, "口播涂鸦截屏（\(hotKeys.label(for: .voiceAnnotateRegion))）", #selector(menuVoice))
             addMenu(m, "框选秒识字（\(hotKeys.label(for: .ocrRegion))）", #selector(menuOCR))
             m.addItem(.separator())
             addMenu(m, "开始全屏录屏（\(hotKeys.label(for: .toggleRecordFullscreen))）", #selector(menuRecFull))
+            if store.isReplayBufferActive {
+                addMenu(m, "回放时光机：捞回过去 20 秒", #selector(menuSaveReplay))
+            }
         }
         m.addItem(.separator())
         addMenu(m, "急救复位（\(hotKeys.label(for: .emergencyReset))）", #selector(menuReset))
@@ -166,12 +181,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = m; statusItem.button?.performClick(nil); statusItem.menu = nil
     }
 
+    @objc private func menuTogglePause() { store.togglePauseRecording() }
     @objc private func menuStop() { store.stopRecording() }
+    @objc private func menuFrozenCapture() { store.startFrozenCapture(dismissPanel: {}) }
     @objc private func menuShotRegion() { store.takeScreenshot(mode: 0, dismissPanel: {}) }
     @objc private func menuShotFull() { store.takeScreenshot(mode: 1, dismissPanel: {}) }
     @objc private func menuVoice() { store.takeVoiceAnnotatedScreenshot(dismissPanel: {}) }
     @objc private func menuOCR() { store.takeOCRScreenshot(dismissPanel: {}) }
     @objc private func menuRecFull() { store.startFullscreenRecording(dismissPanel: {}) }
+    @objc private func menuSaveReplay() { store.saveReplaySnapshot() }
     @objc private func menuReset() { store.emergencyResetRecording() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 

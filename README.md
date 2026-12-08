@@ -13,7 +13,7 @@
   <a href="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml">
     <img alt="CI" src="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml/badge.svg" />
   </a>
-  <img alt="Version" src="https://img.shields.io/badge/Version-v0.5.0-blueviolet" />
+  <img alt="Version" src="https://img.shields.io/badge/Version-v0.6.0-blueviolet" />
   <img alt="macOS" src="https://img.shields.io/badge/macOS-14%2B%20(Apple%20Silicon)-blue" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%202004%2B%20%2F%2011%20(x64)-0078D6" />
   <img alt="Core" src="https://img.shields.io/badge/Core-Rust%20(Zero%20Deps)-orange" />
@@ -49,6 +49,14 @@
 ---
 
 ## 核心特性
+
+### 0. v0.6.0 架构与体验大跃迁（零后台唤醒 · 精准隐私护盾 · AI 神经桥 · 录屏大一统）
+- **真 0 次后台空转唤醒 & 真多屏统一坐标**：Rust 看门狗改为 `Condvar` 条件变量挂起、Swift 定时器仅在面板展开或录屏中运行，空闲状态实现真正 0 Wakeups；全端引入统一多屏坐标映射，彻底根治外接副屏框选与内录偏移。
+- **手术刀级「智能隐私护盾」（纯规则零大模型）**：Rust 分析器启用文字块宽度 `w` 自动拆分左右分栏，新增 9 类高危敏感项（手机号、身份证、银行卡 Luhn 校验、税号、API 密钥 `sk-`/`ghp_`/`AKIA`/`Bearer`、`.env` 密文值、内网 IP、邮箱、订单号）**子串级精准水平插值打码**，保留字段名不糊整行；3 秒浮条实时弹出「脱敏(N)」与「扫码」，批注窗支持马赛克 / 高斯模糊 / 密文黑条矢量可调图层。
+- **AI Agent 零常驻神经桥（`--mcp` / `--cli` + 故事板拼图 + 硬链接秒导）**：双端可执行文件直接内置纯 Rust Stdio JSON-RPC 2.0 MCP Server（`--mcp`）与 CLI（`--cli`），平时零后台常驻；支持 Claude Code / Cursor / Codex / Antigravity 一键配置直连；素材篮持久化、APFS `clonefile`/硬链接 0ms 零空间秒导、脱敏安全交接模式、录屏自动生成带时间戳的**关键帧故事板拼图（Contact Sheet）**，以及一键合成 `Bug复现单.md`。
+- **5,000 条离线屏幕记忆库 + 财务报销真一键出包**：突破 30 条上限，追加式 `history_index.jsonl` 实现全文 OCR 毫秒级检索；筛选发票/付款自动去重并统计总金额，一键导出 UTF-8 BOM `报销明细表.csv` 与按日期归档凭证包。
+- **macOS 录屏大一统 & 多屏瞬时冻结万能框选**：全模式收敛至 `ScreenCaptureKit` + `.mp4` 直出，单路 48kHz 立体声软限幅实时混音（彻底解决双音轨在微信/网页丢麦克风人声，macOS 14 同步以 `AVAudioEngine` 补麦），新增**无缝暂停/继续**、**点击波纹与快捷键回显**、**0.5 秒无损首尾快剪**与可选**20 秒回放时光机（Replay Buffer）**；默认选区升级为多屏瞬时冻结万能框选（窗口自动吸附、9×9 放大镜与 `C` 键秒取色、八向微调、贴边分流工具栏与零临时文件直传 OCR）。
+- **Windows 纯 WPF 交互闭环拉齐**：有状态流式重采样器（`ArrayPool` 零高频 GC 消除跨包咔哒声），零第三方依赖补齐 3 秒快捷浮条（缩略图拖出 + 智能脱敏）、置顶悬浮贴图、原生涂鸦/序号/马赛克批注窗、千条记忆库与财务报销汇总。
 
 ### 1. 防卡死受控录屏 + 免虚拟声卡系统内录（`v0.4.0` 升级）
 - **免虚拟声卡内录电脑声音**：点亮「系统内录声」后自动切换至 macOS 原生 `ScreenCaptureKit` + `AVAssetWriter` 硬件加速管线，无需安装 BlackHole 等第三方虚拟声卡即可录制网页视频、会议对方人声与音乐（macOS 15+ 支持同步叠加麦克风双音轨）。

@@ -200,14 +200,41 @@ final class RecordingHUDController {
     }
 
     private func showIfNeeded() {
-        if let p = panel { if !p.isVisible { position(p); p.orderFrontRegardless() }; return }
-        let size = NSSize(width: 254, height: 36)
+        if let p = panel {
+            resizeToFit(p, recenter: true)
+            if !p.isVisible { position(p); p.orderFrontRegardless() }
+            return
+        }
+        let size = NSSize(width: 298, height: 36)
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar
         p.isMovableByWindowBackground = true; p.hidesOnDeactivate = false; p.sharingType = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.contentViewController = NSHostingController(rootView: RecordingHUDView(store: store, hotKeys: hotKeys, onStop: { [weak self] in self?.store.stopRecording() }, onOpenPanel: onOpenMainPanel))
-        p.setContentSize(size); position(p); p.orderFrontRegardless(); panel = p
+        p.contentViewController = NSHostingController(rootView: RecordingHUDView(
+            store: store,
+            hotKeys: hotKeys,
+            onTogglePause: { [weak self] in self?.store.togglePauseRecording() },
+            onStop: { [weak self] in self?.store.stopRecording() },
+            onOpenPanel: onOpenMainPanel
+        ))
+        resizeToFit(p, recenter: false)
+        position(p); p.orderFrontRegardless(); panel = p
+    }
+
+    private func resizeToFit(_ p: NSPanel, recenter: Bool) {
+        guard let v = p.contentViewController?.view else { return }
+        v.layoutSubtreeIfNeeded()
+        let fit = v.fittingSize
+        let targetW = max(250, ceil(fit.width))
+        let targetH = max(36, ceil(fit.height))
+        let old = p.frame
+        if abs(old.width - targetW) <= 1 && abs(old.height - targetH) <= 1 { return }
+        p.setContentSize(NSSize(width: targetW, height: targetH))
+        if recenter {
+            let vis = (p.screen ?? DisplayCoordinateMapper.screenContainingMouse()).visibleFrame
+            let nx = min(max(round(old.midX - targetW / 2), vis.minX + 10), vis.maxX - targetW - 10)
+            p.setFrameOrigin(NSPoint(x: nx, y: old.origin.y))
+        }
     }
 
     private func position(_ p: NSPanel) {
@@ -235,6 +262,7 @@ final class RecordingHUDController {
 private struct RecordingHUDView: View {
     @ObservedObject var store: ControlCenterStore
     @ObservedObject var hotKeys: HotKeyCenter
+    let onTogglePause: () -> Void
     let onStop: () -> Void
     let onOpenPanel: () -> Void
 
@@ -242,10 +270,28 @@ private struct RecordingHUDView: View {
         hotKeys.label(for: (store.recorder.mode.contains("region") || store.recorder.region != nil) ? .toggleRecordRegion : .toggleRecordFullscreen)
     }
     var body: some View {
-        HStack(spacing: 8) {
-            Circle().fill(Color.red).frame(width: 8, height: 8)
-            Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs)).font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit()).foregroundColor(.white)
+        HStack(spacing: 7) {
+            Circle().fill(store.isRecordingPaused ? Color.yellow : Color.red).frame(width: 8, height: 8)
+            if store.isRecordingPaused {
+                Text("已暂停").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.yellow).fixedSize()
+            }
+            Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))
+                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundColor(.white)
+                .fixedSize()
             Divider().frame(height: 14).background(Color.white.opacity(0.25))
+            if store.isNativeSystemAudioRecording && !store.recorder.isStopping {
+                Button(action: onTogglePause) {
+                    HStack(spacing: 3) {
+                        Image(systemName: store.isRecordingPaused ? "play.fill" : "pause.fill").font(.system(size: 9))
+                        Text(store.isRecordingPaused ? "继续" : "暂停").font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(store.isRecordingPaused ? Color.green : Color.orange)
+                    .clipShape(Capsule())
+                }.buttonStyle(.plain).disabled(store.isRecordingTransition)
+            }
             Button(action: onStop) {
                 HStack(spacing: 4) {
                     Image(systemName: "stop.fill").font(.system(size: 9))
@@ -256,8 +302,11 @@ private struct RecordingHUDView: View {
                 }.foregroundColor(.white).padding(.horizontal, 9).padding(.vertical, 4).background(Color.red).clipShape(Capsule())
             }.buttonStyle(.plain).disabled(store.recorder.isStopping)
             Button(action: onOpenPanel) { Image(systemName: "slider.horizontal.3").font(.system(size: 11)).foregroundColor(.white.opacity(0.8)) }.buttonStyle(.plain)
-        }.padding(.horizontal, 11).padding(.vertical, 6).background(Color.black.opacity(0.86))
-            .overlay(Capsule().stroke(Color.red.opacity(0.6), lineWidth: 1)).clipShape(Capsule())
+        }
+        .fixedSize()
+        .padding(.horizontal, 11).padding(.vertical, 6).background(Color.black.opacity(0.86))
+        .overlay(Capsule().stroke((store.isRecordingPaused ? Color.yellow : Color.red).opacity(0.62), lineWidth: 1))
+        .clipShape(Capsule())
     }
 }
 

@@ -1,0 +1,141 @@
+<Window x:Class="ControlForge.App.Views.QuickCaptureBarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="控台快捷条"
+        SizeToContent="WidthAndHeight"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        SourceInitialized="OnWindowSourceInitialized"
+        SizeChanged="OnWindowSizeChanged"
+        MouseEnter="OnWindowMouseEnter"
+        MouseLeave="OnWindowMouseLeave">
+    <Window.Resources>
+        <Style x:Key="QuickBarBtnStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1EFFFFFF" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="#28FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="Margin" Value="0,0,5,0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3438BDF8" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#7038BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4C38BDF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="OrangeRedactBtnStyle" TargetType="Button" BasedOn="{StaticResource QuickBarBtnStyle}">
+            <Setter Property="Background" Value="#D97706" />
+            <Setter Property="BorderBrush" Value="#FBBF24" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#EA580C" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Border x:Name="RootCard"
+            Margin="6"
+            Padding="10,8"
+            CornerRadius="12"
+            Background="#EE161B26"
+            BorderBrush="#38FFFFFF"
+            BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="20" ShadowDepth="5" Opacity="0.52" />
+        </Border.Effect>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左侧可拖拽缩略图 -->
+            <Border x:Name="ThumbnailDragArea"
+                    Grid.Column="0"
+                    Width="76"
+                    Height="52"
+                    CornerRadius="8"
+                    Background="#FF0F141D"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    ClipToBounds="True"
+                    Margin="0,0,10,0"
+                    Cursor="Hand"
+                    PreviewMouseLeftButtonDown="OnThumbnailMouseDown"
+                    PreviewMouseMove="OnThumbnailMouseMove"
+                    ToolTip="按住拖动缩略图可直接把截图拖进微信 / 飞书 / AI 对话框">
+                <Image x:Name="ThumbImage" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+            </Border>
+
+            <!-- 右侧信息与操作按钮组 -->
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="SummaryText"
+                               Grid.Column="0"
+                               Text="截屏已保存 · 按住左侧缩略图可直接拖出"
+                               Foreground="#F8FAFC"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <TextBlock x:Name="SizeHintText"
+                               Grid.Column="1"
+                               Foreground="#94A3B8"
+                               FontSize="10.5"
+                               Margin="10,0,0,0"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="涂鸦批注" Style="{StaticResource QuickBarBtnStyle}" Click="OnAnnotateClick" />
+                    <Button Content="钉屏" Style="{StaticResource QuickBarBtnStyle}" Click="OnPinClick" />
+                    <Button Content="离线识字" Style="{StaticResource QuickBarBtnStyle}" Click="OnOcrClick" />
+                    <Button x:Name="RedactButton"
+                            Content="脱敏(0)"
+                            Style="{StaticResource OrangeRedactBtnStyle}"
+                            Visibility="Collapsed"
+                            Click="OnRedactClick"
+                            ToolTip="一键马赛克脱敏敏感信息并复制到剪贴板" />
+                    <Button x:Name="BasketButton" Content="入素材篮" Style="{StaticResource QuickBarBtnStyle}" Click="OnBasketClick" />
+                    <Button Content="定位" Style="{StaticResource QuickBarBtnStyle}" Click="OnLocateClick" />
+                    <Button Content="删除" Style="{StaticResource QuickBarBtnStyle}" Foreground="#FCA5A5" Click="OnDeleteClick" />
+                    <Button Content="关闭" Style="{StaticResource QuickBarBtnStyle}" Margin="0" Click="OnCloseClick" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

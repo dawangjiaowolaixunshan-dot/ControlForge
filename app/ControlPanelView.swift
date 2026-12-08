@@ -71,7 +71,7 @@ struct ControlPanelView: View {
                 .frame(width: 25, height: 25).background(Color.accentColor.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 1) {
                 Text("控台").font(.system(size: 13.5, weight: .semibold))
-                Text(store.recorder.isRecording ? "录屏进行中 · 防假死监护" : "极轻原生工作台 · 0% 空闲占用")
+                Text(store.recorder.isRecording ? (store.isRecordingPaused ? "录屏已暂停 · 点击继续恢复" : "录屏进行中 · 防假死监护") : "极轻原生工作台 · 0% 空闲占用")
                     .font(.system(size: 9.5)).foregroundColor(.secondary)
             }
             Spacer()
@@ -86,7 +86,8 @@ struct ControlPanelView: View {
     }
 
     private var statusPill: some View {
-        let (dot, txt): (Color, String) = store.recorder.isRecording ? (.red, ControlCenterStore.formatDuration(store.recorder.elapsed_secs))
+        let (dot, txt): (Color, String) = store.recorder.isRecording
+            ? (store.isRecordingPaused ? (.orange, "暂停 \(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))") : (.red, ControlCenterStore.formatDuration(store.recorder.elapsed_secs)))
             : (store.recorder.isStopping ? (.orange, "收尾…") : (store.recorder.external_capture_count > 0 ? (.orange, "有卡死") : (.green, "就绪")))
         return HStack(spacing: 4) {
             Circle().fill(dot).frame(width: 6.5, height: 6.5)
@@ -161,18 +162,32 @@ struct ControlPanelView: View {
                     .help("强杀卡死录屏并复位（\(hotKeys.label(for: .emergencyReset))）")
             }
             if store.recorder.isRecording || store.recorder.isStopping {
-                HStack {
+                HStack(spacing: 6) {
                     HStack(spacing: 6) {
-                        Circle().fill(Color.red).frame(width: 8, height: 8)
-                        Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs)).font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                        Text(store.isNativeSystemAudioRecording ? "系统内录" : (store.recorder.mode == "region" ? "选区" : "全屏"))
-                            .font(.system(size: 10.5)).foregroundColor(.secondary)
+                        Circle().fill(store.isRecordingPaused ? Color.yellow : Color.red).frame(width: 8, height: 8)
+                        Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs)).font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                        if store.isRecordingPaused {
+                            Text("已暂停").font(.system(size: 10, weight: .semibold)).foregroundColor(.orange)
+                        } else {
+                            let modeLabel = (store.recorder.mode.contains("region") ? "选区" : "全屏") + (store.recorder.mode.contains("sysaudio") ? "内录" : "")
+                            Text(modeLabel).font(.system(size: 10)).foregroundColor(.secondary)
+                        }
                     }
                     Spacer()
+                    if store.isNativeSystemAudioRecording && !store.recorder.isStopping {
+                        Button { store.togglePauseRecording() } label: {
+                            Label(store.isRecordingPaused ? "继续" : "暂停", systemImage: store.isRecordingPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(store.isRecordingPaused ? .green : .orange)
+                        .controlSize(.small)
+                        .disabled(store.isRecordingTransition)
+                    }
                     Button { store.stopRecording() } label: {
-                        Label(store.recorder.isStopping ? "封存中…" : "停止并保存", systemImage: "stop.fill").font(.system(size: 11.5, weight: .semibold))
+                        Label(store.recorder.isStopping ? "封存中…" : "停止并保存", systemImage: "stop.fill").font(.system(size: 11, weight: .semibold))
                     }.buttonStyle(.borderedProminent).tint(.red).controlSize(.small).disabled(store.isRecordingTransition || store.recorder.isStopping)
-                }.padding(8).background(Color.red.opacity(0.11)).clipShape(RoundedRectangle(cornerRadius: 9))
+                }.padding(8).background((store.isRecordingPaused ? Color.orange : Color.red).opacity(0.11)).clipShape(RoundedRectangle(cornerRadius: 9))
             } else {
                 HStack(spacing: 6) {
                     Button { store.startFullscreenRecording(dismissPanel: dismissPanel) } label: {
@@ -182,15 +197,58 @@ struct ControlPanelView: View {
                         ForEach(RecordingQualityPreset.allCases) { Text($0.label).tag($0) }
                     }.labelsHidden().pickerStyle(.menu).frame(width: 96).controlSize(.small)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 4.5) {
                     chip("系统内录声", "speaker.wave.2.fill", store.config.record_system_audio) { store.updateConfig { $0.record_system_audio.toggle() } }
                     chip("同步录麦", "mic.fill", store.config.record_microphone) { store.updateConfig { $0.record_microphone.toggle() } }
-                    if !store.config.record_system_audio {
-                        chip("显示点击", "cursorarrow.click", store.config.show_clicks_in_recording) { store.updateConfig { $0.show_clicks_in_recording.toggle() } }
-                    }
+                    chip("显示点击", "cursorarrow.click", store.config.show_clicks_in_recording) { store.updateConfig { $0.show_clicks_in_recording.toggle() } }
+                    chip("按键回显", "command", store.showKeystrokesInRecording) { store.showKeystrokesInRecording.toggle() }
                 }
             }
+            replayBufferBar
         }.modifier(PanelCard())
+    }
+
+    private var replayBufferBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock.arrow.2.circlepath")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(store.isReplayBufferActive ? .green : .secondary)
+            Text("20秒回放时光机")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(store.isReplayBufferActive ? .primary : .secondary)
+            Spacer(minLength: 4)
+            if store.isReplayBufferActive {
+                Button { store.saveReplaySnapshot() } label: {
+                    Label(store.isReplaySaving ? "捞回中…" : "一键捞回过去 20 秒", systemImage: "arrow.down.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.mini)
+                .disabled(store.isReplaySaving)
+                Button("关闭") { store.toggleReplayBuffer() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            } else {
+                Button { store.toggleReplayBuffer() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "record.circle")
+                            .font(.system(size: 9.5))
+                        Text("开启回放缓冲（平时 0 占用）")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.06))
+                    .foregroundColor(.secondary)
+                    .clipShape(Capsule())
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 7).padding(.vertical, 5)
+        .background(store.isReplayBufferActive ? Color.green.opacity(0.10) : Color.primary.opacity(0.035))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(store.isReplayBufferActive ? Color.green.opacity(0.30) : Color.clear, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - 智能折叠 AI Agent 素材篮
@@ -358,6 +416,11 @@ struct ControlPanelView: View {
                 Menu {
                     if isImg {
                         Button("一键脱敏复制") { store.redactAndCopyImage(path: item.path) }
+                    } else {
+                        Button("快速去头 1s") { store.quickTrimVideo(path: item.path, trimHeadSecs: 1, trimTailSecs: 0) }
+                        Button("快速去尾 1s") { store.quickTrimVideo(path: item.path, trimHeadSecs: 0, trimTailSecs: 1) }
+                        Button("去头尾各 1s（无损快剪）") { store.quickTrimVideo(path: item.path, trimHeadSecs: 1, trimTailSecs: 1) }
+                        Divider()
                     }
                     Button("用系统默认程序打开") { SystemHardware.openFile(path: item.path) }
                     Button("重新离线识别命名") { store.reanalyzeHistoryItem(item) }
@@ -521,10 +584,10 @@ struct ControlPanelView: View {
 
     private func chip(_ title: String, _ icon: String, _ on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 10))
-                Text(title).font(.system(size: 10.5, weight: .medium))
-            }.padding(.horizontal, 8).padding(.vertical, 4.5)
+            HStack(spacing: 3.5) {
+                Image(systemName: icon).font(.system(size: 9.5))
+                Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1)
+            }.padding(.horizontal, 6.5).padding(.vertical, 4.5)
                 .background(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
                 .foregroundColor(on ? .accentColor : .secondary).clipShape(Capsule())
         }.buttonStyle(.plain)
