@@ -291,6 +291,17 @@ final class ControlCenterStore: ObservableObject {
     init() {
         cf_init()
         loadPersistedBasket()
+        replayBuffer.onAutoStoppedBySystem = { [weak self] reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.isReplayBufferActive {
+                    self.isReplayBufferActive = false
+                    self.isReplaySaving = false
+                    self.onStatusBarNeedUpdate?()
+                    self.showToast("因\(reason)，已自动停止 20 秒回放缓冲", kind: .info, duration: 3.6, hud: true)
+                }
+            }
+        }
         systemAudioRecorder.onUnexpectedStop = { [weak self] msg in
             guard let self else { return }
             self.isNativeSystemAudioRecording = false; self.isRecordingPaused = false; self.recordingBorder.hide()
@@ -399,6 +410,56 @@ final class ControlCenterStore: ObservableObject {
         guard !isScreenshotRunning else { onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning); return }
         guard ensurePerm("极速截屏") else { return }
         dismissPanel(); isScreenshotRunning = true
+
+        if mode == 1 {
+            let dir = screenshotDirPath()
+            let shouldCopy = config.auto_copy_screenshot
+            let shouldAutoAnalyze = config.auto_analyze_capture
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                guard let self else { return }
+                let screen = DisplayCoordinateMapper.screenContainingMouse()
+                let targetDisplayID = DisplayCoordinateMapper.displayID(for: screen) ?? CGMainDisplayID()
+                let screenCGFrame = DisplayCoordinateMapper.cgRect(fromAppKitRect: screen.frame)
+                let ctx0 = CaptureContextCollector.captureCurrentContext(region: screenCGFrame)
+                self.shotQueue.async {
+                    let captured = CGDisplayCreateImage(targetDisplayID)
+                        ?? (targetDisplayID != CGMainDisplayID() ? CGDisplayCreateImage(CGMainDisplayID()) : nil)
+                    guard let cgImage = captured else {
+                        DispatchQueue.main.async {
+                            self.isScreenshotRunning = false
+                            self.showToast("全屏截屏失败：无法读取显示器图像", kind: .error, duration: 4.5, hud: true)
+                            self.refreshAll()
+                        }
+                        return
+                    }
+                    let outURL = Self.makeStandardScreenshotURL(in: dir)
+                    guard Self.writeCGImagePNG(cgImage, to: outURL) else {
+                        DispatchQueue.main.async {
+                            self.isScreenshotRunning = false
+                            self.showToast("全屏截屏写盘失败", kind: .error, duration: 4.5, hud: true)
+                            self.refreshAll()
+                        }
+                        return
+                    }
+                    let path = outURL.path
+                    let copied = shouldCopy && SystemHardware.copyImageFileToPasteboard(path: path)
+                    let ctx1 = CaptureContextCollector.captureCurrentContext(region: screenCGFrame)
+                    let ctx = (ctx1.appName != nil || ctx1.windowTitle != nil) ? ctx1 : ctx0
+                    DispatchQueue.main.async {
+                        self.isScreenshotRunning = false
+                        self.flashBadge(copied ? "✓ 已复制" : "✓ 已保存")
+                        self.onQuickCaptureBar?(path)
+                        self.registerExternal(kind: "screenshot", mode: "fullscreen", path: path) { [weak self] in
+                            if shouldAutoAnalyze {
+                                self?.scheduleAnalysis(path: path, kind: "screenshot", mode: "fullscreen", date: Date(), ctx: ctx, note: nil)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
             let ctx0 = CaptureContextCollector.captureCurrentContext()
@@ -613,17 +674,17 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func takeOCRScreenshot(dismissPanel: @escaping () -> Void) {
-        guard !isScreenshotRunning, ensurePerm("框选秒识字") else { return }
+        guard !isScreenshotRunning else { onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning); return }
+        guard ensurePerm("框选秒识字") else { return }
         dismissPanel(); isScreenshotRunning = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
-            self.shotQueue.async {
-                let res = self.decode(self.rustCall { cf_take_temp_region_screenshot() }, GenericActionResponse.self)
-                DispatchQueue.main.async {
-                    self.isScreenshotRunning = false
-                    guard let res, res.ok, res.cancelled != true, let temp = res.path else { return }
-                    self.ocrExistingImage(path: temp, deleteAfter: true)
-                }
+            self.frozenCapture.beginCapture(presetAction: .ocr) { [weak self] sel in
+                guard let self else { return }
+                self.isScreenshotRunning = false
+                guard let sel else { return }
+                let ctx = CaptureContextCollector.captureCurrentContext(region: sel.cgRect)
+                self.handleFrozenSelection(sel, ctx: ctx)
             }
         }
     }
@@ -646,20 +707,17 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func takeVoiceAnnotatedScreenshot(dismissPanel: @escaping () -> Void) {
-        guard !isScreenshotRunning, ensurePerm("口播批注截屏") else { return }
+        guard !isScreenshotRunning else { onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning); return }
+        guard ensurePerm("口播批注截屏") else { return }
         dismissPanel(); isScreenshotRunning = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
-            let ctx0 = CaptureContextCollector.captureCurrentContext()
-            self.shotQueue.async {
-                let res = self.decode(self.rustCall { cf_take_temp_region_screenshot() }, GenericActionResponse.self)
-                let ctx1 = CaptureContextCollector.captureCurrentContext()
-                let ctx = (ctx1.appName != nil || ctx1.windowTitle != nil) ? ctx1 : ctx0
-                DispatchQueue.main.async {
-                    self.isScreenshotRunning = false
-                    guard let res, res.ok, res.cancelled != true, let temp = res.path else { return }
-                    self.openVoiceAnnotator(imagePath: temp, deleteAfter: true, ctx: ctx)
-                }
+            self.frozenCapture.beginCapture(presetAction: .annotate) { [weak self] sel in
+                guard let self else { return }
+                self.isScreenshotRunning = false
+                guard let sel else { return }
+                let ctx = CaptureContextCollector.captureCurrentContext(region: sel.cgRect)
+                self.handleFrozenSelection(sel, ctx: ctx)
             }
         }
     }
@@ -1078,7 +1136,57 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
+    private func clearLocalCaches(forPaths paths: [String], removeDerivedFiles: Bool) {
+        let keys = Set(paths.filter { !$0.isEmpty })
+        var derivedToRemove: [String] = []
+        pathLock.lock()
+        for k in keys {
+            if removeDerivedFiles {
+                if let r = redactedPathCache[k] { derivedToRemove.append(r) }
+                if let sb = analysisCache[k]?.storyboardPath { derivedToRemove.append(sb) }
+            }
+            analysisCache.removeValue(forKey: k)
+            analysisCacheOrder.removeAll { $0 == k }
+            redactedPathCache.removeValue(forKey: k)
+            redactedCacheOrder.removeAll { $0 == k }
+            renamedPathMap.removeValue(forKey: k)
+        }
+        renamedPathMap = renamedPathMap.filter { !keys.contains($0.value) }
+        pathLock.unlock()
+
+        if removeDerivedFiles {
+            let fm = FileManager.default
+            for dp in Set(derivedToRemove) where (dp.contains("/ControlForge/redacted/") || dp.contains("/ControlForge/storyboards/")) {
+                if fm.fileExists(atPath: dp) { try? fm.removeItem(atPath: dp) }
+            }
+        }
+    }
+
+    private func pruneDanglingBasketDerivedPaths() {
+        let fm = FileManager.default
+        var changed = false
+        for i in videoBasket.indices {
+            if let red = videoBasket[i].redactedPath, !fm.fileExists(atPath: red) {
+                videoBasket[i].redactedPath = nil
+                changed = true
+            }
+            if let sb = videoBasket[i].storyboardPath, !fm.fileExists(atPath: sb) {
+                videoBasket[i].storyboardPath = nil
+                changed = true
+            }
+        }
+        if changed { persistBasket() }
+    }
+
     func clearHistory() {
+        pathLock.lock()
+        analysisCache.removeAll()
+        analysisCacheOrder.removeAll()
+        redactedPathCache.removeAll()
+        redactedCacheOrder.removeAll()
+        renamedPathMap.removeAll()
+        pathLock.unlock()
+
         ctrlQueue.async { [weak self] in
             let r = self?.rustCall { cf_clear_history() }
             DispatchQueue.main.async {
@@ -1089,6 +1197,7 @@ final class ControlCenterStore: ObservableObject {
                 self.matchedInvoiceCount = 0
                 self.matchedTotalAmountCents = 0
                 self.matchedDuplicateInvoiceCount = 0
+                self.pruneDanglingBasketDerivedPaths()
                 self.handleGeneric(r, okKind: .info, hud: false)
                 self.refreshAll()
             }
@@ -1100,10 +1209,16 @@ final class ControlCenterStore: ObservableObject {
         let beforeCount = videoBasket.count
         videoBasket.removeAll { $0.sourcePath == target || $0.sourcePath == path }
         if videoBasket.count != beforeCount { persistBasket() }
+        searchResults.removeAll { $0.path == target || $0.path == path }
+        clearLocalCaches(forPaths: [path, target], removeDerivedFiles: deleteFile)
         ctrlQueue.async { [weak self] in
             guard let self else { return }
             let raw = target.withCString { p in self.rustCall { cf_remove_history_item(p, deleteFile) } }
-            DispatchQueue.main.async { self.handleGeneric(raw, okKind: .info, hud: deleteFile); self.refreshAll() }
+            DispatchQueue.main.async {
+                self.pruneDanglingBasketDerivedPaths()
+                self.handleGeneric(raw, okKind: .info, hud: deleteFile)
+                self.refreshAll()
+            }
         }
     }
 
@@ -1397,13 +1512,10 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
-    func searchMemoryLibrary(query: String, category: String, month: String = "") {
-        searchToken &+= 1
-        let token = searchToken
-        isSearchingMemory = true
+    private func buildSearchPayload(query: String, category: String, month: String, limit: Int) -> [String: Any] {
         var payload: [String: Any] = [
             "query": query.trimmingCharacters(in: .whitespacesAndNewlines),
-            "limit": 60,
+            "limit": limit,
         ]
         if category == "录屏" {
             payload["kind"] = "recording"
@@ -1414,6 +1526,14 @@ final class ControlCenterStore: ObservableObject {
         }
         let m = month.trimmingCharacters(in: .whitespacesAndNewlines)
         if !m.isEmpty { payload["month"] = m }
+        return payload
+    }
+
+    func searchMemoryLibrary(query: String, category: String, month: String = "") {
+        searchToken &+= 1
+        let token = searchToken
+        isSearchingMemory = true
+        let payload = buildSearchPayload(query: query, category: category, month: month, limit: 60)
 
         pollQueue.async { [weak self] in
             guard let self,
@@ -1438,9 +1558,35 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
+    func exportFilteredReimbursementPack(query: String, category: String, month: String = "", title: String = "报销凭证包") {
+        let payload = buildSearchPayload(query: query, category: category, month: month, limit: 5000)
+        let baseDir = config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : config.screenshot_dir
+        ctrlQueue.async { [weak self] in
+            guard let self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let raw = json.withCString { ptr in self.rustCall { cf_search_history_json(ptr) } }
+            let resp = self.decode(raw, SearchHistoryResponse.self)
+            let items = resp?.items ?? []
+            guard resp?.ok == true, !items.isEmpty else {
+                DispatchQueue.main.async {
+                    self.showToast("当前没有可导出的报销凭证", kind: .warning, hud: true)
+                }
+                return
+            }
+            self.performExportReimbursementPack(items: items, baseDir: baseDir, title: title)
+        }
+    }
+
     func exportReimbursementPack(items: [HistoryItem], title: String = "报销凭证包") {
         guard !items.isEmpty else { showToast("当前没有可导出的报销凭证", kind: .warning, hud: true); return }
         let baseDir = config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : config.screenshot_dir
+        ctrlQueue.async { [weak self] in
+            self?.performExportReimbursementPack(items: items, baseDir: baseDir, title: title)
+        }
+    }
+
+    private func performExportReimbursementPack(items: [HistoryItem], baseDir: String, title: String) {
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
         let mapped: [[String: Any]] = items.map { it in
             var d: [String: Any] = [
@@ -1456,26 +1602,23 @@ final class ControlCenterStore: ObservableObject {
             return d
         }
         let payload: [String: Any] = ["base_dir": baseDir, "title": title, "items": mapped]
-        ctrlQueue.async { [weak self] in
-            guard let self,
-                  let data = try? JSONSerialization.data(withJSONObject: payload),
-                  let json = String(data: data, encoding: .utf8) else { return }
-            let raw = json.withCString { ptr in self.rustCall { cf_export_reimbursement_json(ptr) } }
-            DispatchQueue.main.async {
-                guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
-                    self.showToast("导出报销凭证包失败", kind: .error, hud: true); return
-                }
-                guard obj["ok"] as? Bool == true, let dir = obj["bundle_dir"] as? String else {
-                    self.showToast(obj["message"] as? String ?? "导出报销凭证包失败", kind: .error, hud: true); return
-                }
-                SystemHardware.openFolder(path: dir)
-                let uniq = obj["unique_count"] as? Int ?? items.count
-                let dup = obj["duplicate_count"] as? Int ?? 0
-                let totalCents = (obj["total_amount_cents"] as? NSNumber)?.int64Value ?? 0
-                let dupSuffix = dup > 0 ? "（已过滤 \(dup) 笔重复）" : ""
-                self.flashBadge("✓ 报销包")
-                self.showToast("已归档 \(uniq) 笔凭证 · 合计 ¥\(Self.formatYuan(totalCents))\(dupSuffix) ✓", kind: .success, duration: 4.5, hud: true)
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let raw = json.withCString { ptr in self.rustCall { cf_export_reimbursement_json(ptr) } }
+        DispatchQueue.main.async {
+            guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                self.showToast("导出报销凭证包失败", kind: .error, hud: true); return
             }
+            guard obj["ok"] as? Bool == true, let dir = obj["bundle_dir"] as? String else {
+                self.showToast(obj["message"] as? String ?? "导出报销凭证包失败", kind: .error, hud: true); return
+            }
+            SystemHardware.openFolder(path: dir)
+            let uniq = obj["unique_count"] as? Int ?? items.count
+            let dup = obj["duplicate_count"] as? Int ?? 0
+            let totalCents = (obj["total_amount_cents"] as? NSNumber)?.int64Value ?? 0
+            let dupSuffix = dup > 0 ? "（已过滤 \(dup) 笔重复）" : ""
+            self.flashBadge("✓ 报销包")
+            self.showToast("已归档 \(uniq) 笔凭证 · 合计 ¥\(Self.formatYuan(totalCents))\(dupSuffix) ✓", kind: .success, duration: 4.5, hud: true)
         }
     }
 

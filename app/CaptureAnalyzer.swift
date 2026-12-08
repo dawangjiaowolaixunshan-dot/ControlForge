@@ -52,11 +52,41 @@ struct SensitiveBox: Codable, Equatable, Identifiable {
     let y: Double
     let w: Double
     let h: Double
+    let blockIndex: Int?
+    let charStart: Int?
+    let charEnd: Int?
 
     enum CodingKeys: String, CodingKey {
         case kind, label
         case maskedPreview = "masked_preview"
         case x, y, w, h
+        case blockIndex = "block_index"
+        case charStart = "char_start"
+        case charEnd = "char_end"
+    }
+
+    init(
+        kind: String,
+        label: String,
+        maskedPreview: String,
+        x: Double,
+        y: Double,
+        w: Double,
+        h: Double,
+        blockIndex: Int? = nil,
+        charStart: Int? = nil,
+        charEnd: Int? = nil
+    ) {
+        self.kind = kind
+        self.label = label
+        self.maskedPreview = maskedPreview
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.blockIndex = blockIndex
+        self.charStart = charStart
+        self.charEnd = charEnd
     }
 }
 
@@ -231,8 +261,23 @@ enum CaptureAnalyzer {
         return CGImageDestinationFinalize(dest)
     }
 
-    private static func visionExtract(cgImage: CGImage) -> (blocks: [[String: Any]], barcodes: [[String: Any]], hasQR: Bool, qrCodes: [DetectedQRCode], stddev: Double) {
+    private struct RecognizedBlockEntry {
+        let recognizedText: VNRecognizedText
+        let trimmedText: String
+    }
+
+    private struct VisionExtractResult {
+        let blocks: [[String: Any]]
+        let recognizedEntries: [RecognizedBlockEntry]
+        let barcodes: [[String: Any]]
+        let hasQR: Bool
+        let qrCodes: [DetectedQRCode]
+        let stddev: Double
+    }
+
+    private static func visionExtract(cgImage: CGImage) -> VisionExtractResult {
         var blocks: [[String: Any]] = []
+        var recognizedEntries: [RecognizedBlockEntry] = []
         var barcodes: [[String: Any]] = []
         var hasQR = false
         var qrCodes: [DetectedQRCode] = []
@@ -249,6 +294,7 @@ enum CaptureAnalyzer {
                 if !t.isEmpty {
                     let b = obs.boundingBox
                     blocks.append(["text": t, "x": b.origin.x, "y": b.origin.y, "w": b.width, "h": b.height, "confidence": Double(top.confidence)])
+                    recognizedEntries.append(RecognizedBlockEntry(recognizedText: top, trimmedText: t))
                 }
             }
         }
@@ -265,7 +311,14 @@ enum CaptureAnalyzer {
                 qrCodes.append(DetectedQRCode(payload: rawPayload, isURL: isURL, isPaymentLike: isPaymentLike))
             }
         }
-        return (blocks, barcodes, hasQR, qrCodes, grayscaleStdDev(cgImage))
+        return VisionExtractResult(
+            blocks: blocks,
+            recognizedEntries: recognizedEntries,
+            barcodes: barcodes,
+            hasQR: hasQR,
+            qrCodes: qrCodes,
+            stddev: grayscaleStdDev(cgImage)
+        )
     }
 
     private static func frameLuma8x8(_ cg: CGImage) -> [UInt8] {
@@ -310,6 +363,7 @@ enum CaptureAnalyzer {
         var qrCodes: [DetectedQRCode] = []
         var storyboardPath: String?
         var keyframeTimeline: String?
+        var recognizedEntries: [RecognizedBlockEntry] = []
 
         if supportedVideoExts.contains(url.pathExtension.lowercased()) {
             let vid = extractVideoFramesPayload(url: url)
@@ -326,6 +380,7 @@ enum CaptureAnalyzer {
         } else if let src = CGImageSourceCreateWithURL(url as CFURL, nil), let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
             let v = visionExtract(cgImage: cg)
             qrCodes = v.qrCodes
+            recognizedEntries = v.recognizedEntries
             base["blocks"] = v.blocks; base["barcodes"] = v.barcodes; base["has_qr_code"] = v.hasQR
             base["image_stats"] = ["grayscale_stddev": v.stddev]
             dict = callRust(cf_analyze_text_layout_json, payload: base)
@@ -339,7 +394,8 @@ enum CaptureAnalyzer {
             sourceKind: sourceKind,
             qrCodes: qrCodes,
             storyboardPath: storyboardPath,
-            keyframeTimeline: keyframeTimeline
+            keyframeTimeline: keyframeTimeline,
+            recognizedEntries: recognizedEntries
         )
     }
 
@@ -367,7 +423,7 @@ enum CaptureAnalyzer {
             let fallbackText = v.blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
             return ([], fallbackText, v.qrCodes)
         }
-        let boxes = parseSensitiveBoxes(dict["sensitive_boxes"])
+        let boxes = parseSensitiveBoxes(dict["sensitive_boxes"], recognizedEntries: v.recognizedEntries)
         let ocrText = dict["ocr_text"] as? String ?? ""
         return (boxes, ocrText, v.qrCodes)
     }
@@ -605,7 +661,78 @@ enum CaptureAnalyzer {
         return writePNG(cgImage: outCG, to: outURL) ? outURL.path : nil
     }
 
-    private static func parseSensitiveBoxes(_ raw: Any?) -> [SensitiveBox] {
+    private static func scalarRange(in raw: String, trimmed: String, charStart: Int, charEnd: Int) -> Range<String.Index>? {
+        guard charStart >= 0, charEnd > charStart,
+              let baseRange = raw.range(of: trimmed),
+              let baseStart = baseRange.lowerBound.samePosition(in: raw.unicodeScalars),
+              let baseEnd = baseRange.upperBound.samePosition(in: raw.unicodeScalars) else { return nil }
+        let scalars = raw.unicodeScalars
+        let total = scalars.distance(from: baseStart, to: baseEnd)
+        guard charEnd <= total else { return nil }
+        let loScalar = scalars.index(baseStart, offsetBy: charStart)
+        let hiScalar = scalars.index(baseStart, offsetBy: charEnd)
+
+        var loIdx = loScalar.samePosition(in: raw)
+        if loIdx == nil {
+            var cur = baseRange.lowerBound
+            while cur < baseRange.upperBound {
+                let next = raw.index(after: cur)
+                if let ns = next.samePosition(in: scalars), ns > loScalar { break }
+                cur = next
+            }
+            loIdx = cur
+        }
+
+        var hiIdx = hiScalar.samePosition(in: raw)
+        if hiIdx == nil, let start = loIdx {
+            var cur = start
+            while cur < baseRange.upperBound {
+                cur = raw.index(after: cur)
+                if let cs = cur.samePosition(in: scalars), cs >= hiScalar { break }
+            }
+            hiIdx = cur
+        }
+
+        guard let lo = loIdx, let hi = hiIdx, lo < hi else { return nil }
+        return lo..<hi
+    }
+
+    private static func refineSensitiveRect(
+        blockIndex: Int?,
+        charStart: Int?,
+        charEnd: Int?,
+        fallback: (x: Double, y: Double, w: Double, h: Double),
+        recognizedEntries: [RecognizedBlockEntry]
+    ) -> (x: Double, y: Double, w: Double, h: Double) {
+        guard let bIdx = blockIndex, let cStart = charStart, let cEnd = charEnd,
+              bIdx >= 0, bIdx < recognizedEntries.count else {
+            return fallback
+        }
+        let entry = recognizedEntries[bIdx]
+        guard let range = scalarRange(in: entry.recognizedText.string, trimmed: entry.trimmedText, charStart: cStart, charEnd: cEnd),
+              let obsBox = try? entry.recognizedText.boundingBox(for: range) else {
+            return fallback
+        }
+        let rect = obsBox.boundingBox
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0, rect.height > 0 else {
+            return fallback
+        }
+        // Vision 与全链路 SensitiveBox 均以左下角为原点，加小幅安全外扩防止边缘字符漏遮
+        let padX = 0.004
+        let padY = 0.002
+        let x0 = max(0.0, min(1.0, Double(rect.minX) - padX))
+        let y0 = max(0.0, min(1.0, Double(rect.minY) - padY))
+        let x1 = max(x0, min(1.0, Double(rect.maxX) + padX))
+        let y1 = max(y0, min(1.0, Double(rect.maxY) + padY))
+        let nw = x1 - x0
+        let nh = y1 - y0
+        guard nw > 0, nh > 0 else { return fallback }
+        return (x0, y0, nw, nh)
+    }
+
+    private static func parseSensitiveBoxes(_ raw: Any?, recognizedEntries: [RecognizedBlockEntry] = []) -> [SensitiveBox] {
         guard let arr = raw as? [[String: Any]] else { return [] }
         return arr.compactMap { item in
             guard let kind = item["kind"] as? String,
@@ -617,7 +744,28 @@ enum CaptureAnalyzer {
                   let h = (item["h"] as? NSNumber)?.doubleValue else {
                 return nil
             }
-            return SensitiveBox(kind: kind, label: label, maskedPreview: preview, x: x, y: y, w: w, h: h)
+            let blockIndex = (item["block_index"] as? NSNumber)?.intValue
+            let charStart = (item["char_start"] as? NSNumber)?.intValue
+            let charEnd = (item["char_end"] as? NSNumber)?.intValue
+            let refined = refineSensitiveRect(
+                blockIndex: blockIndex,
+                charStart: charStart,
+                charEnd: charEnd,
+                fallback: (x, y, w, h),
+                recognizedEntries: recognizedEntries
+            )
+            return SensitiveBox(
+                kind: kind,
+                label: label,
+                maskedPreview: preview,
+                x: refined.x,
+                y: refined.y,
+                w: refined.w,
+                h: refined.h,
+                blockIndex: blockIndex,
+                charStart: charStart,
+                charEnd: charEnd
+            )
         }
     }
 
@@ -628,7 +776,8 @@ enum CaptureAnalyzer {
         sourceKind: CaptureSourceKind,
         qrCodes: [DetectedQRCode] = [],
         storyboardPath: String? = nil,
-        keyframeTimeline: String? = nil
+        keyframeTimeline: String? = nil,
+        recognizedEntries: [RecognizedBlockEntry] = []
     ) -> CaptureAnalysisResult {
         guard let d, d["ok"] as? Bool == true else {
             return CaptureAnalysisResult(
@@ -660,7 +809,7 @@ enum CaptureAnalyzer {
             confidence: d["confidence"] as? Double ?? 0.1,
             shouldRename: d["should_rename"] as? Bool ?? false,
             suggestedFileName: d["suggested_filename"] as? String ?? fallbackURL.lastPathComponent,
-            sensitiveBoxes: parseSensitiveBoxes(d["sensitive_boxes"]),
+            sensitiveBoxes: parseSensitiveBoxes(d["sensitive_boxes"], recognizedEntries: recognizedEntries),
             ocrText: d["ocr_text"] as? String ?? "",
             amountCents: (d["amount_cents"] as? NSNumber)?.int64Value,
             invoiceNo: invoiceNo,

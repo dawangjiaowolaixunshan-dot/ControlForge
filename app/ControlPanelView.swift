@@ -11,6 +11,7 @@ struct ControlPanelView: View {
     @State private var showSettings = false
     @State private var searchText = ""
     @State private var selectedCategory = "全部"
+    @State private var visibleLimit = 12
 
     private var filteredHistory: [HistoryItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -55,8 +56,14 @@ struct ControlPanelView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.14), lineWidth: 1))
         .onAppear { store.searchMemoryLibrary(query: searchText, category: selectedCategory) }
-        .onChange(of: searchText) { _, newVal in store.searchMemoryLibrary(query: newVal, category: selectedCategory) }
-        .onChange(of: selectedCategory) { _, newVal in store.searchMemoryLibrary(query: searchText, category: newVal) }
+        .onChange(of: searchText) { _, newVal in
+            visibleLimit = 12
+            store.searchMemoryLibrary(query: newVal, category: selectedCategory)
+        }
+        .onChange(of: selectedCategory) { _, newVal in
+            visibleLimit = 12
+            store.searchMemoryLibrary(query: searchText, category: newVal)
+        }
         .onChange(of: store.history) { _, _ in store.searchMemoryLibrary(query: searchText, category: selectedCategory) }
     }
 
@@ -152,9 +159,23 @@ struct ControlPanelView: View {
 
     private var recordingCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 Label("防卡死受控录屏", systemImage: "record.circle").font(.system(size: 12, weight: .semibold))
                 Spacer()
+                Button { store.toggleReplayBuffer() } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: store.isReplayBufferActive ? "clock.arrow.2.circlepath" : "record.circle")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(store.isReplayBufferActive ? "20s回放中" : "20s回放")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(store.isReplayBufferActive ? Color.green.opacity(0.18) : Color.primary.opacity(0.06))
+                    .foregroundColor(store.isReplayBufferActive ? .green : .secondary)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(store.isReplayBufferActive ? "关闭 20s 滚动缓冲（关闭时 0 占用）" : "开启 20s 滚动缓冲（关闭时 0 占用）")
                 Button("急救复位") { store.emergencyResetRecording() }.buttonStyle(.bordered).tint(.orange).controlSize(.mini)
                     .help("强杀卡死录屏并复位（\(hotKeys.label(for: .emergencyReset))）")
             }
@@ -209,7 +230,9 @@ struct ControlPanelView: View {
                     chip(store.inputMuted ? "已闭麦" : "一键闭麦", store.inputMuted ? "mic.slash.fill" : "mic.badge.xmark", store.inputMuted, tint: .red) { store.toggleInputMute() }
                 }
             }
-            replayBufferBar
+            if store.isReplayBufferActive {
+                replayBufferBar
+            }
         }.modifier(PanelCard())
     }
 
@@ -217,42 +240,27 @@ struct ControlPanelView: View {
         HStack(spacing: 6) {
             Image(systemName: "clock.arrow.2.circlepath")
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(store.isReplayBufferActive ? .green : .secondary)
-            Text("20秒回放时光机")
+                .foregroundColor(.green)
+            Text("20s 缓冲中")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundColor(store.isReplayBufferActive ? .primary : .secondary)
+                .foregroundColor(.primary)
             Spacer(minLength: 4)
-            if store.isReplayBufferActive {
-                Button { store.saveReplaySnapshot() } label: {
-                    Label(store.isReplaySaving ? "捞回中…" : "一键捞回过去 20 秒", systemImage: "arrow.down.circle.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.mini)
-                .disabled(store.isReplaySaving)
-                Button("关闭") { store.toggleReplayBuffer() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-            } else {
-                Button { store.toggleReplayBuffer() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "record.circle")
-                            .font(.system(size: 9.5))
-                        Text("开启回放缓冲（平时 0 占用）")
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3.5)
-                    .background(Color.primary.opacity(0.06))
-                    .foregroundColor(.secondary)
-                    .clipShape(Capsule())
-                }.buttonStyle(.plain)
+            Button { store.saveReplaySnapshot() } label: {
+                Label(store.isReplaySaving ? "捞回中…" : "一键捞回过去 20 秒", systemImage: "arrow.down.circle.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
             }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .controlSize(.mini)
+            .disabled(store.isReplaySaving)
+            Button("关闭") { store.toggleReplayBuffer() }
+                .buttonStyle(.plain)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
         }
         .padding(.horizontal, 7).padding(.vertical, 5)
-        .background(store.isReplayBufferActive ? Color.green.opacity(0.10) : Color.primary.opacity(0.035))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(store.isReplayBufferActive ? Color.green.opacity(0.30) : Color.clear, lineWidth: 1))
+        .background(Color.green.opacity(0.10))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.30), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
@@ -365,7 +373,7 @@ struct ControlPanelView: View {
                     }
                     Spacer(minLength: 4)
                     Button("导出报销包") {
-                        store.exportReimbursementPack(items: displayedHistory, title: "\(selectedCategory)报销凭证")
+                        store.exportFilteredReimbursementPack(query: searchText, category: selectedCategory, month: "", title: "\(selectedCategory)报销凭证")
                     }.buttonStyle(.borderedProminent).tint(.green).controlSize(.mini)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
@@ -378,7 +386,30 @@ struct ControlPanelView: View {
                 Text((store.history.isEmpty && store.totalIndexedCount == 0) ? "暂无记录，截屏或录屏后自动出现在这里" : "没有匹配的记录").font(.system(size: 11)).foregroundColor(.secondary).padding(.vertical, 6)
             } else {
                 VStack(spacing: 5) {
-                    ForEach(displayedHistory.prefix(12)) { item in historyRow(item) }
+                    ForEach(displayedHistory.prefix(visibleLimit)) { item in historyRow(item) }
+                }
+                if displayedHistory.count > visibleLimit || visibleLimit > 12 {
+                    HStack(spacing: 10) {
+                        if displayedHistory.count > visibleLimit {
+                            let remaining = displayedHistory.count - visibleLimit
+                            Button("展开更多（剩余 \(remaining) 条）") {
+                                visibleLimit += 12
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.accentColor)
+                        }
+                        if visibleLimit > 12 {
+                            Button("收起") {
+                                visibleLimit = 12
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 3)
                 }
             }
         }.modifier(PanelCard())

@@ -119,6 +119,7 @@ public partial class App : Application
         int cliIdx = Array.FindIndex(args, static a => string.Equals(a, "--cli", StringComparison.OrdinalIgnoreCase));
         if (cliIdx >= 0)
         {
+            AttachParentConsoleIfInteractive();
             try
             {
                 string[] cliArgs = cliIdx + 1 < args.Length ? args[(cliIdx + 1)..] : [];
@@ -147,6 +148,26 @@ public partial class App : Application
         }
 
         return false;
+    }
+
+    private static void AttachParentConsoleIfInteractive()
+    {
+        if (Console.IsOutputRedirected) return;
+        if (!Win32Interop.AttachConsole(Win32Interop.ATTACH_PARENT_PROCESS)) return;
+        try { Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false); } catch { }
+        try
+        {
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), Console.OutputEncoding) { AutoFlush = true });
+        }
+        catch { }
+        if (!Console.IsErrorRedirected)
+        {
+            try
+            {
+                Console.SetError(new StreamWriter(Console.OpenStandardError(), Console.OutputEncoding) { AutoFlush = true });
+            }
+            catch { }
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

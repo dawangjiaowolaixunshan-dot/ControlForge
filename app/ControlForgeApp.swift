@@ -11,11 +11,9 @@ struct ControlForgeLauncher {
     static func main() {
         let args = CommandLine.arguments
         if args.contains("--mcp") {
-            cf_init()
             exit(cf_run_mcp_stdio())
         }
         if let idx = args.firstIndex(of: "--cli") {
-            cf_init()
             let cliArgs = Array(args.dropFirst(idx + 1))
             let jsonArgs = (try? JSONEncoder().encode(cliArgs)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
             let output: String = jsonArgs.withCString { ptr in
@@ -167,8 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             addMenu(m, "停止并保存录屏", #selector(menuStop))
         } else {
-            addMenu(m, "万能冻结框选截屏（吸附/取色/分流）", #selector(menuFrozenCapture))
-            addMenu(m, "极速选区截屏（\(hotKeys.label(for: .screenshotRegion))）", #selector(menuShotRegion))
+            addMenu(m, "冻结框选截屏（\(hotKeys.label(for: .screenshotRegion)) · 吸附/取色/分流）", #selector(menuFrozenCapture))
             addMenu(m, "极速全屏截屏（\(hotKeys.label(for: .screenshotFullscreen))）", #selector(menuShotFull))
             addMenu(m, "口播涂鸦截屏（\(hotKeys.label(for: .voiceAnnotateRegion))）", #selector(menuVoice))
             addMenu(m, "框选秒识字（\(hotKeys.label(for: .ocrRegion))）", #selector(menuOCR))
@@ -188,7 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuTogglePause() { store.togglePauseRecording() }
     @objc private func menuStop() { store.stopRecording() }
     @objc private func menuFrozenCapture() { store.startFrozenCapture(dismissPanel: {}) }
-    @objc private func menuShotRegion() { store.takeScreenshot(mode: 0, dismissPanel: {}) }
     @objc private func menuShotFull() { store.takeScreenshot(mode: 1, dismissPanel: {}) }
     @objc private func menuVoice() { store.takeVoiceAnnotatedScreenshot(dismissPanel: {}) }
     @objc private func menuOCR() { store.takeOCRScreenshot(dismissPanel: {}) }

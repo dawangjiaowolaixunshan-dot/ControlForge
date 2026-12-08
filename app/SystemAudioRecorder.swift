@@ -1117,6 +1117,15 @@ final class ReplayBufferController: NSObject, SCStreamOutput, SCStreamDelegate, 
     ]
     private var isStopping = false
     private var isSaving = false
+    private var isHandlingSystemAutoStop = false
+    private var sleepObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
+
+    var onAutoStoppedBySystem: ((String) -> Void)?
+
+    deinit {
+        unregisterSystemPowerAndLockObservers()
+    }
 
     var isActive: Bool {
         stateLock.lock()
@@ -1188,10 +1197,13 @@ final class ReplayBufferController: NSObject, SCStreamOutput, SCStreamDelegate, 
 
         stateLock.withLock {
             stream = scStream
+            isHandlingSystemAutoStop = false
         }
+        registerSystemPowerAndLockObservers()
     }
 
     func stop() async {
+        unregisterSystemPowerAndLockObservers()
         let curStream: SCStream? = stateLock.withLock {
             let s = stream
             isStopping = true
@@ -1429,6 +1441,7 @@ final class ReplayBufferController: NSObject, SCStreamOutput, SCStreamDelegate, 
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        unregisterSystemPowerAndLockObservers()
         stateLock.withLock {
             self.stream = nil
             self.isStopping = true
@@ -1436,6 +1449,66 @@ final class ReplayBufferController: NSObject, SCStreamOutput, SCStreamDelegate, 
         sampleQueue.async { [weak self] in
             self?.currentWriter?.cancelWriting()
             self?.cleanupTempAndState()
+        }
+    }
+
+    private func registerSystemPowerAndLockObservers() {
+        stateLock.lock()
+        let needSleep = sleepObserver == nil
+        let needLock = screenLockObserver == nil
+        if needSleep {
+            sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleSystemPauseTrigger(reason: "系统休眠")
+            }
+        }
+        if needLock {
+            screenLockObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.screenIsLocked"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleSystemPauseTrigger(reason: "屏幕锁定")
+            }
+        }
+        stateLock.unlock()
+    }
+
+    private func unregisterSystemPowerAndLockObservers() {
+        let (sleepObs, lockObs): (NSObjectProtocol?, NSObjectProtocol?) = stateLock.withLock {
+            let s = sleepObserver
+            let l = screenLockObserver
+            sleepObserver = nil
+            screenLockObserver = nil
+            return (s, l)
+        }
+        if let sleepObs {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObs)
+        }
+        if let lockObs {
+            DistributedNotificationCenter.default().removeObserver(lockObs)
+        }
+    }
+
+    private func handleSystemPauseTrigger(reason: String) {
+        let shouldStop = stateLock.withLock { () -> Bool in
+            guard stream != nil, !isStopping, !isHandlingSystemAutoStop else { return false }
+            isHandlingSystemAutoStop = true
+            return true
+        }
+        guard shouldStop else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.stop()
+            self.stateLock.withLock {
+                self.isHandlingSystemAutoStop = false
+            }
+            await MainActor.run {
+                self.onAutoStoppedBySystem?(reason)
+            }
         }
     }
 }

@@ -26,6 +26,7 @@ public static class Win32Interop
     public const long WS_EX_TRANSPARENT = 0x00000020L, WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_NOACTIVATE = 0x08000000L;
     public const uint WDA_NONE = 0, WDA_MONITOR = 1, WDA_EXCLUDEFROMCAPTURE = 0x11;
     public const uint CURSOR_SHOWING = 1, DI_MASK = 1, DI_IMAGE = 2, DI_NORMAL = 3, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const int ATTACH_PARENT_PROCESS = -1;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_SHOWWINDOW = 0x40;
 
@@ -115,6 +116,7 @@ public static class Win32Interop
     [DllImport("kernel32.dll", ExactSpelling = true)][return: MarshalAs(UnmanagedType.Bool)] public static extern bool CloseHandle(IntPtr hObject);
     [DllImport("user32.dll", ExactSpelling = true)][return: MarshalAs(UnmanagedType.Bool)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("kernel32.dll", ExactSpelling = true)] public static extern uint GetCurrentProcessId();
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)] public static extern bool AttachConsole(int dwProcessId);
 
     public static long GetWindowExStyle(IntPtr hwnd) => IntPtr.Size == 8 ? GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64() : GetWindowLongW(hwnd, GWL_EXSTYLE);
     public static long SetWindowExStyle(IntPtr hwnd, long exStyle) => IntPtr.Size == 8 ? SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle)).ToInt64() : SetWindowLongW(hwnd, GWL_EXSTYLE, unchecked((int)exStyle));

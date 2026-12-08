@@ -196,6 +196,9 @@ public sealed record SensitiveBox
     [JsonPropertyName("y")] public double Y { get; init; }
     [JsonPropertyName("w")] public double W { get; init; }
     [JsonPropertyName("h")] public double H { get; init; }
+    [JsonPropertyName("block_index")] public int? BlockIndex { get; init; }
+    [JsonPropertyName("char_start")] public int? CharStart { get; init; }
+    [JsonPropertyName("char_end")] public int? CharEnd { get; init; }
 }
 
 public sealed record CaptureAnalysisResponse

@@ -97,7 +97,17 @@ public static class FrameFingerprintHelper
         (double[])RatiosOver120.Clone();
 }
 
-public sealed record OcrRecognitionOutput(List<OcrBlockInput> Blocks, string FullText, bool ChineseLanguageSupported, bool UsedFallbackEngine, ImageStatsInput? ImageStats);
+public readonly record struct OcrWordSpan(int StartChar, int EndChar, Windows.Foundation.Rect BoundingRect);
+
+public sealed record OcrRecognitionOutput(
+    List<OcrBlockInput> Blocks,
+    string FullText,
+    bool ChineseLanguageSupported,
+    bool UsedFallbackEngine,
+    ImageStatsInput? ImageStats,
+    IReadOnlyList<IReadOnlyList<OcrWordSpan>>? BlockWordSpans = null,
+    int OcrWidth = 0,
+    int OcrHeight = 0);
 
 public sealed record CaptureAnalysisOutcome(string OriginalPath, string FinalPath, bool Renamed, CaptureAnalysisResponse Response, bool ChineseLanguageSupported);
 
@@ -190,13 +200,16 @@ public sealed class OcrAnalysisService : IDisposable
 
         OcrRecognitionOutput ocr = await RecognizeImageFileAsync(filePath, ct).ConfigureAwait(false);
         _store.RefreshOcrLanguageSupport(ocr.ChineseLanguageSupported);
-        return _store.AnalyzeTextLayout(new TextLayoutAnalysisRequest
+        CaptureAnalysisResponse response = _store.AnalyzeTextLayout(new TextLayoutAnalysisRequest
         {
             SourceKind = string.IsNullOrWhiteSpace(sourceKindHint) ? "screenshot" : sourceKindHint,
             ModeHint = modeHint, OriginalFilename = fileName, CapturedEpoch = epoch,
             TzOffsetSecs = tzOffset, NamingStyle = namingStyle, Context = context,
             SpokenNote = spokenNote, ImageStats = ocr.ImageStats, Blocks = ocr.Blocks
         });
+        if (response.Ok && response.SensitiveBoxes is { Count: > 0 } boxes)
+            return response with { SensitiveBoxes = RefineSensitiveBoxes(boxes, ocr) };
+        return response;
     }
 
     public static string? SafeRenameFile(string sourcePath, string targetFileName)
@@ -286,6 +299,7 @@ public sealed class OcrAnalysisService : IDisposable
         using SoftwareBitmap sb = SoftwareBitmap.CreateCopyFromBuffer(tight.AsBuffer(), BitmapPixelFormat.Bgra8, w, h, BitmapAlphaMode.Premultiplied);
         OcrResult result = await engine.RecognizeAsync(sb).AsTask(ct).ConfigureAwait(false);
         var blocks = new List<OcrBlockInput>();
+        var blockWordSpans = new List<IReadOnlyList<OcrWordSpan>>();
         var lines = new List<string>();
         if (result?.Lines is not null)
         {
@@ -305,10 +319,117 @@ public sealed class OcrAnalysisService : IDisposable
                 }
                 if (maxX <= minX || maxY <= minY) continue;
                 NormalizedOcrBox n = OcrGeometryHelper.NormalizeTopLeftToBottomLeft(minX, minY, maxX - minX, maxY - minY, w, h);
-                if (n.W > 0 && n.H > 0) blocks.Add(new() { Text = text, X = n.X, Y = n.Y, W = n.W, H = n.H, Confidence = 0.92 });
+                if (n.W > 0 && n.H > 0)
+                {
+                    blocks.Add(new() { Text = text, X = n.X, Y = n.Y, W = n.W, H = n.H, Confidence = 0.92 });
+                    blockWordSpans.Add(BuildWordSpans(text, line.Words));
+                }
             }
         }
-        return new(blocks, string.Join(Environment.NewLine, lines), zh, fallback, stats);
+        return new(blocks, string.Join(Environment.NewLine, lines), zh, fallback, stats, blockWordSpans, w, h);
+    }
+
+    private static List<OcrWordSpan> BuildWordSpans(string lineText, IReadOnlyList<OcrWord> words)
+    {
+        var spans = new List<OcrWordSpan>(words.Count);
+        int cursorUtf16 = 0;
+        int cursorScalar = 0;
+        foreach (OcrWord wd in words)
+        {
+            string wt = wd.Text ?? string.Empty;
+            if (string.IsNullOrEmpty(wt)) continue;
+            int pos = lineText.IndexOf(wt, cursorUtf16, StringComparison.Ordinal);
+            if (pos < 0)
+            {
+                string trimmed = wt.Trim();
+                if (string.IsNullOrEmpty(trimmed)) continue;
+                pos = lineText.IndexOf(trimmed, cursorUtf16, StringComparison.Ordinal);
+                if (pos < 0) continue;
+                wt = trimmed;
+            }
+            cursorScalar += CountUnicodeScalars(lineText, cursorUtf16, pos - cursorUtf16);
+            int wordScalarLen = CountUnicodeScalars(lineText, pos, wt.Length);
+            int startScalar = cursorScalar;
+            int endScalar = startScalar + wordScalarLen;
+            spans.Add(new OcrWordSpan(startScalar, endScalar, wd.BoundingRect));
+            cursorUtf16 = pos + wt.Length;
+            cursorScalar = endScalar;
+        }
+        return spans;
+    }
+
+    private static int CountUnicodeScalars(string s, int start, int length)
+    {
+        if (length <= 0 || start >= s.Length) return 0;
+        int end = Math.Min(s.Length, start + length);
+        int count = 0;
+        for (int i = start; i < end; i++)
+        {
+            if (char.IsHighSurrogate(s[i]) && i + 1 < end && char.IsLowSurrogate(s[i + 1]))
+                i++;
+            count++;
+        }
+        return count;
+    }
+
+    internal static List<SensitiveBox> RefineSensitiveBoxes(IReadOnlyList<SensitiveBox> boxes, OcrRecognitionOutput ocr)
+    {
+        var result = new List<SensitiveBox>(boxes.Count);
+        IReadOnlyList<IReadOnlyList<OcrWordSpan>>? spansByBlock = ocr.BlockWordSpans;
+        if (spansByBlock is null || ocr.OcrWidth <= 0 || ocr.OcrHeight <= 0)
+        {
+            result.AddRange(boxes);
+            return result;
+        }
+
+        const double padX = 0.004;
+        const double padY = 0.002;
+        foreach (SensitiveBox box in boxes)
+        {
+            if (box.BlockIndex is not int bIdx || box.CharStart is not int cStart || box.CharEnd is not int cEnd
+                || bIdx < 0 || bIdx >= spansByBlock.Count || cStart < 0 || cEnd <= cStart)
+            {
+                result.Add(box);
+                continue;
+            }
+
+            IReadOnlyList<OcrWordSpan> words = spansByBlock[bIdx];
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            foreach (OcrWordSpan sp in words)
+            {
+                var r = sp.BoundingRect;
+                if (r.Width <= 0 || r.Height <= 0 || sp.StartChar >= cEnd || sp.EndChar <= cStart) continue;
+                minX = Math.Min(minX, r.X);
+                minY = Math.Min(minY, r.Y);
+                maxX = Math.Max(maxX, r.X + r.Width);
+                maxY = Math.Max(maxY, r.Y + r.Height);
+            }
+            if (maxX <= minX || maxY <= minY)
+            {
+                result.Add(box);
+                continue;
+            }
+
+            NormalizedOcrBox norm = OcrGeometryHelper.NormalizeTopLeftToBottomLeft(
+                minX, minY, maxX - minX, maxY - minY, ocr.OcrWidth, ocr.OcrHeight);
+            if (norm.W <= 0.0 || norm.H <= 0.0)
+            {
+                result.Add(box);
+                continue;
+            }
+
+            double x0 = Math.Clamp(norm.X - padX, 0.0, 1.0);
+            double y0 = Math.Clamp(norm.Y - padY, 0.0, 1.0);
+            double x1 = Math.Clamp(norm.X + norm.W + padX, x0, 1.0);
+            double y1 = Math.Clamp(norm.Y + norm.H + padY, y0, 1.0);
+            if (x1 <= x0 || y1 <= y0)
+            {
+                result.Add(box);
+                continue;
+            }
+            result.Add(box with { X = x0, Y = y0, W = x1 - x0, H = y1 - y0 });
+        }
+        return result;
     }
 
     private async Task<List<VideoFrameInput>> ExtractAndRecognizeVideoFramesAsync(string videoPath, CancellationToken ct)

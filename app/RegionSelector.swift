@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 
 struct ScreenCaptureRect: Codable, Equatable {
     let x: Int32
@@ -299,14 +300,20 @@ final class FrozenCaptureOverlayController {
     private weak var lockedCanvas: FrozenCanvasView?
     private var completion: ((FrozenCaptureSelection?) -> Void)?
     private var onColorPicked: ((String) -> Void)?
+    private var presetAction: FrozenCaptureAction?
     private var localMonitor: Any?
     private var cursorPushed = false
 
-    func beginCapture(onColorPicked: ((String) -> Void)? = nil, completion: @escaping (FrozenCaptureSelection?) -> Void) {
+    func beginCapture(
+        presetAction: FrozenCaptureAction? = nil,
+        onColorPicked: ((String) -> Void)? = nil,
+        completion: @escaping (FrozenCaptureSelection?) -> Void
+    ) {
         cancel()
         let screens = NSScreen.screens
         guard !screens.isEmpty else { completion(nil); return }
 
+        self.presetAction = presetAction
         let windowRects = Self.collectVisibleWindowRects()
         var created: [(OverlayKeyWindow, FrozenCanvasView, NSScreen)] = []
         let mouseScreen = DisplayCoordinateMapper.screenContainingMouse()
@@ -341,7 +348,9 @@ final class FrozenCaptureOverlayController {
             let canvas = FrozenCanvasView(
                 frame: NSRect(origin: .zero, size: screen.frame.size),
                 frozenImage: frozen,
-                snapWindowRects: localWindowRects
+                contentsScale: screen.backingScaleFactor,
+                snapWindowRects: localWindowRects,
+                presetAction: presetAction
             )
             canvas.onDidStartInteraction = { [weak self, weak canvas] in
                 guard let self, let canvas else { return }
@@ -403,17 +412,19 @@ final class FrozenCaptureOverlayController {
                     DispatchQueue.main.async { self.cancel() }
                     return nil
                 }
-                if event.keyCode == 36 || event.keyCode == 76 {
-                    if let active = self.lockedCanvas, active.triggerConfirmIfLocked() {
-                        return nil
+                if self.presetAction == nil {
+                    if event.keyCode == 36 || event.keyCode == 76 {
+                        if let active = self.lockedCanvas, active.triggerConfirmIfLocked() {
+                            return nil
+                        }
                     }
-                }
-                let chars = event.charactersIgnoringModifiers?.lowercased()
-                if event.keyCode == 8 || chars == "c" {
-                    let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                    if mods.isDisjoint(with: [.command, .control, .option]) {
-                        DispatchQueue.main.async { self.pickColorUnderMouseAndClose() }
-                        return nil
+                    let chars = event.charactersIgnoringModifiers?.lowercased()
+                    if event.keyCode == 8 || chars == "c" {
+                        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                        if mods.isDisjoint(with: [.command, .control, .option]) {
+                            DispatchQueue.main.async { self.pickColorUnderMouseAndClose() }
+                            return nil
+                        }
                     }
                 }
                 return event
@@ -511,6 +522,7 @@ final class FrozenCaptureOverlayController {
         lockedCanvas = nil
         completion = nil
         onColorPicked = nil
+        presetAction = nil
     }
 
     private static func collectVisibleWindowRects() -> [CGRect] {
@@ -563,9 +575,63 @@ private enum ResizeHandle: Int, CaseIterable {
     }
 }
 
+private final class FrozenBackdropView: NSView {
+    private let backdropLayer = CALayer()
+
+    init(frame: NSRect, frozenImage: CGImage, contentsScale: CGFloat) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.isOpaque = true
+
+        backdropLayer.frame = NSRect(origin: .zero, size: frame.size)
+        backdropLayer.contents = frozenImage
+        backdropLayer.contentsGravity = .resize
+        backdropLayer.contentsScale = contentsScale
+        backdropLayer.isOpaque = true
+        layer?.addSublayer(backdropLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isOpaque: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backdropLayer.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+private final class FrozenOverlayDrawView: NSView {
+    weak var owner: FrozenCanvasView?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        owner?.drawOverlay(in: bounds)
+    }
+}
+
 private final class FrozenCanvasView: NSView {
     let frozenImage: CGImage
     private let snapWindowRects: [NSRect]
+    private let presetAction: FrozenCaptureAction?
+    private let backdropView: FrozenBackdropView
+    private let overlayDrawView: FrozenOverlayDrawView
 
     var onDidStartInteraction: (() -> Void)?
     var onCompleteAction: ((FrozenCaptureAction, NSRect, String?) -> Void)?
@@ -586,21 +652,51 @@ private final class FrozenCanvasView: NSView {
 
     var isSelectionLockedOrDragging: Bool { stage != .hovering }
 
-    init(frame: NSRect, frozenImage: CGImage, snapWindowRects: [NSRect]) {
+    init(
+        frame: NSRect,
+        frozenImage: CGImage,
+        contentsScale: CGFloat,
+        snapWindowRects: [NSRect],
+        presetAction: FrozenCaptureAction?
+    ) {
         self.frozenImage = frozenImage
         self.snapWindowRects = snapWindowRects
+        self.presetAction = presetAction
+        self.backdropView = FrozenBackdropView(
+            frame: NSRect(origin: .zero, size: frame.size),
+            frozenImage: frozenImage,
+            contentsScale: contentsScale
+        )
+        self.overlayDrawView = FrozenOverlayDrawView(frame: NSRect(origin: .zero, size: frame.size))
         super.init(frame: frame)
+        wantsLayer = true
+        layer?.isOpaque = true
+
+        overlayDrawView.owner = self
+        addSubview(backdropView)
+        addSubview(overlayDrawView)
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func layout() {
+        super.layout()
+        backdropView.frame = bounds
+        overlayDrawView.frame = bounds
+    }
+
+    private func redrawOverlay() {
+        overlayDrawView.needsDisplay = true
+    }
 
     func updateHoverCursor(at pt: NSPoint) {
         guard stage == .hovering else { return }
         cursorPoint = pt
         hoveredWindowRect = snapWindowRects.first(where: { $0.contains(pt) })
-        needsDisplay = true
+        redrawOverlay()
     }
 
     func clearHoverCursorOnly() {
@@ -608,7 +704,7 @@ private final class FrozenCanvasView: NSView {
         if cursorPoint != nil || hoveredWindowRect != nil {
             cursorPoint = nil
             hoveredWindowRect = nil
-            needsDisplay = true
+            redrawOverlay()
         }
     }
 
@@ -620,7 +716,7 @@ private final class FrozenCanvasView: NSView {
         activeHandle = nil
         isMovingSelection = false
         teardownToolbar()
-        needsDisplay = true
+        redrawOverlay()
     }
 
     func triggerConfirmIfLocked() -> Bool {
@@ -659,7 +755,7 @@ private final class FrozenCanvasView: NSView {
                 dragStartPoint = p
                 dragInitialRect = selectionRect
                 toolbarContainer?.isHidden = true
-                needsDisplay = true
+                redrawOverlay()
                 return
             }
             if selectionRect.contains(p) {
@@ -672,7 +768,7 @@ private final class FrozenCanvasView: NSView {
                 dragInitialRect = selectionRect
                 toolbarContainer?.isHidden = true
                 NSCursor.closedHand.set()
-                needsDisplay = true
+                redrawOverlay()
                 return
             }
             // 点击锁定选区外：重新框选
@@ -683,7 +779,7 @@ private final class FrozenCanvasView: NSView {
 
         dragStartPoint = p
         hoveredWindowRect = snapWindowRects.first(where: { $0.contains(p) })
-        needsDisplay = true
+        redrawOverlay()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -693,7 +789,7 @@ private final class FrozenCanvasView: NSView {
         if stage == .locked {
             if let h = activeHandle, let s = dragStartPoint {
                 selectionRect = resizedRect(initial: dragInitialRect, handle: h, deltaX: p.x - s.x, deltaY: p.y - s.y)
-                needsDisplay = true
+                redrawOverlay()
                 return
             }
             if isMovingSelection, let s = dragStartPoint {
@@ -702,7 +798,7 @@ private final class FrozenCanvasView: NSView {
                 let nx = min(max(0, dragInitialRect.origin.x + dx), bounds.width - dragInitialRect.width)
                 let ny = min(max(0, dragInitialRect.origin.y + dy), bounds.height - dragInitialRect.height)
                 selectionRect = NSRect(x: round(nx), y: round(ny), width: dragInitialRect.width, height: dragInitialRect.height)
-                needsDisplay = true
+                redrawOverlay()
                 return
             }
             return
@@ -724,7 +820,7 @@ private final class FrozenCanvasView: NSView {
                 width: round(abs(p.x - s.x)),
                 height: round(abs(p.y - s.y))
             )
-            needsDisplay = true
+            redrawOverlay()
         }
     }
 
@@ -738,18 +834,22 @@ private final class FrozenCanvasView: NSView {
             dragStartPoint = nil
             NSCursor.crosshair.set()
             layoutAndShowToolbar()
-            needsDisplay = true
+            redrawOverlay()
             return
         }
 
         defer { dragStartPoint = nil }
         if stage == .hovering {
             if let snap = hoveredWindowRect, snap.width >= 8, snap.height >= 8 {
+                if let preset = presetAction {
+                    onCompleteAction?(preset, snap, lastPickedHex)
+                    return
+                }
                 selectionRect = snap
                 stage = .locked
                 hoveredWindowRect = nil
                 layoutAndShowToolbar()
-                needsDisplay = true
+                redrawOverlay()
                 return
             }
             updateHoverCursor(at: p)
@@ -758,6 +858,10 @@ private final class FrozenCanvasView: NSView {
 
         if stage == .dragging {
             if selectionRect.width >= 8, selectionRect.height >= 8 {
+                if let preset = presetAction {
+                    onCompleteAction?(preset, selectionRect, lastPickedHex)
+                    return
+                }
                 stage = .locked
                 layoutAndShowToolbar()
             } else {
@@ -765,7 +869,7 @@ private final class FrozenCanvasView: NSView {
                 selectionRect = .zero
                 updateHoverCursor(at: p)
             }
-            needsDisplay = true
+            redrawOverlay()
         }
     }
 
@@ -938,16 +1042,22 @@ private final class FrozenCanvasView: NSView {
         }
     }
 
-    // MARK: - 绘制冻结底图、四边压暗、吸附框/八向手柄、9×9 放大镜
+    // MARK: - 顶层交互遮罩绘制（底图由独立静态 CALayer 承载，避免拖动时软件重绘全屏）
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        // 1. 绘制冻结屏幕原图
-        ctx.saveGState()
-        ctx.interpolationQuality = .none
-        ctx.draw(frozenImage, in: bounds)
-        ctx.restoreGState()
+    private func hoverTipText() -> String {
+        switch presetAction {
+        case .ocr:
+            return "秒识字框选：单击高亮窗口或拖拽选区，松手即离线识字  ·  Esc 取消"
+        case .annotate:
+            return "口播批注框选：单击高亮窗口或拖拽选区，松手即进入涂鸦批注  ·  Esc 取消"
+        case .some:
+            return "单击选中高亮窗口 / 拖拽自由框选，松手即执行  ·  Esc 取消"
+        case nil:
+            return "单击选中高亮窗口 / 拖拽自由框选  ·  按 C 复制色值  ·  Esc 取消"
+        }
+    }
 
+    func drawOverlay(in bounds: NSRect) {
         let activeCutout: NSRect?
         let isSnapPreview: Bool
         switch stage {
@@ -959,7 +1069,7 @@ private final class FrozenCanvasView: NSView {
             isSnapPreview = false
         }
 
-        // 2. 绘制四周半透明暗遮罩（切出高亮原图区）
+        // 1. 绘制四周半透明暗遮罩（选区内部保持完全透明，直接透出底层静态 CALayer 原图）
         NSColor.black.withAlphaComponent(0.32).setFill()
         if let hole = activeCutout {
             let clipped = hole.intersection(bounds)
@@ -975,9 +1085,9 @@ private final class FrozenCanvasView: NSView {
             bounds.fill()
         }
 
-        // 3. 顶部提示条（未锁定时展示）
+        // 2. 顶部提示条（未锁定时展示）
         if stage == .hovering {
-            let tip = "单击选中高亮窗口 / 拖拽自由框选  ·  按 C 复制色值  ·  Esc 取消" as NSString
+            let tip = hoverTipText() as NSString
             let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: NSColor.white]
             let ts = tip.size(withAttributes: attrs)
             let pill = NSRect(x: (bounds.width - ts.width - 28) / 2, y: bounds.height - 54, width: ts.width + 28, height: 30)
@@ -986,7 +1096,7 @@ private final class FrozenCanvasView: NSView {
             tip.draw(at: NSPoint(x: pill.minX + 14, y: pill.minY + (pill.height - ts.height) / 2), withAttributes: attrs)
         }
 
-        // 4. 选区边框 + 尺寸角标 + 8 手柄
+        // 3. 选区边框 + 尺寸角标 + 8 手柄
         if let r = activeCutout {
             let strokeColor = isSnapPreview ? NSColor.systemTeal : NSColor.systemBlue
             let border = NSBezierPath(rect: r.insetBy(dx: -0.5, dy: -0.5))
@@ -1022,7 +1132,7 @@ private final class FrozenCanvasView: NSView {
             }
         }
 
-        // 5. 9×9 放大镜 + 实时 HEX 取色器
+        // 4. 9×9 放大镜 + 实时 HEX 取色器
         let showLoupe = (stage == .hovering || stage == .dragging || activeHandle != nil)
         if showLoupe, let pt = cursorPoint, bounds.contains(pt) {
             drawLoupe(at: pt)
