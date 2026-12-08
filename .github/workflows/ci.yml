@@ -88,6 +88,73 @@ jobs:
       - name: Run C# & Rust core integration tests
         run: dotnet test windows/ControlForge.sln -c Release --no-build --verbosity normal
 
+      - name: Publish Portable & Standalone Windows x64 packages
+        shell: pwsh
+        run: |
+          $dll = 'target/x86_64-pc-windows-msvc/release/controlforge_core.dll'
+          $portableDir = 'dist/ControlForge-win-x64-portable'
+          $standaloneDir = 'dist/ControlForge-win-x64-standalone'
+          $portableZip = 'dist/ControlForge-win-x64-portable.zip'
+          $standaloneZip = 'dist/ControlForge-win-x64-standalone.zip'
+          $sumsFile = 'dist/SHA256SUMS.txt'
+
+          if (Test-Path -LiteralPath 'dist') {
+            Remove-Item -LiteralPath 'dist' -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $standaloneDir -Force | Out-Null
+
+          dotnet publish windows/ControlForge.App/ControlForge.App.csproj -c Release -r win-x64 --self-contained false -o $portableDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath $dll -Destination $portableDir -Force
+
+          dotnet publish windows/ControlForge.App/ControlForge.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $standaloneDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath $dll -Destination $standaloneDir -Force
+
+          foreach ($dir in @($portableDir, $standaloneDir)) {
+            foreach ($fileName in @('ControlForge.exe', 'controlforge_core.dll')) {
+              $fullPath = Join-Path $dir $fileName
+              if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+                Write-Error "Missing expected binary in publish output: $fullPath"
+                exit 1
+              }
+              $item = Get-Item -LiteralPath $fullPath
+              if ($item.Length -le 0) {
+                Write-Error "Published binary is empty (0 bytes): $fullPath"
+                exit 1
+              }
+            }
+          }
+
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $portableZip -Force
+          Compress-Archive -Path "$standaloneDir/*" -DestinationPath $standaloneZip -Force
+
+          $sumLines = @()
+          foreach ($zipPath in @($portableZip, $standaloneZip)) {
+            $zipItem = Get-Item -LiteralPath $zipPath
+            if ($zipItem.Length -le 0) {
+              Write-Error "Zip package is empty (0 bytes): $zipPath"
+              exit 1
+            }
+            $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sizeMb = [Math]::Round($zipItem.Length / 1MB, 2)
+            Write-Output "$($zipItem.Name) | Size: $($zipItem.Length) bytes ($sizeMb MB) | SHA256: $hash"
+            $sumLines += "$hash  $($zipItem.Name)"
+          }
+          $sumLines | Set-Content -LiteralPath $sumsFile -Encoding utf8
+
+      - name: Upload Windows dual-package release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: controlforge-windows-x64
+          path: |
+            dist/ControlForge-win-x64-portable.zip
+            dist/ControlForge-win-x64-standalone.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Upload Windows Rust core artifacts
         uses: actions/upload-artifact@v4
         with:
