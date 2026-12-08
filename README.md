@@ -5,16 +5,17 @@
 <h1 align="center">控台（ControlForge）</h1>
 
 <p align="center">
-  基于 <strong>Rust 零依赖静态核心 + macOS 原生 SwiftUI / AppKit</strong> 的独立菜单栏控制中心。<br/>
-  专治 macOS 原生控制中心录屏假死、状态不明与截屏动画延迟，集成<strong>免虚拟声卡系统内录、口播与涂鸦批注截图、离线秒识字、悬浮贴图与 AI Agent 素材篮</strong>。
+  基于 <strong>Rust 零依赖跨平台核心 + macOS 原生 SwiftUI / AppKit + Windows 原生 C# / WPF</strong> 的极轻桌面控制中心。<br/>
+  专治系统录屏假死、状态不明与截屏动画延迟，集成<strong>免虚拟声卡系统内录、纯离线内容分析自动命名与批量整理、离线秒识字、口播涂鸦批注与 AI Agent 素材篮</strong>。
 </p>
 
 <p align="center">
   <a href="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml">
     <img alt="CI" src="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml/badge.svg" />
   </a>
-  <img alt="Version" src="https://img.shields.io/badge/Version-v0.4.0-blueviolet" />
-  <img alt="Platform" src="https://img.shields.io/badge/macOS-14%2B%20(Apple%20Silicon)-blue" />
+  <img alt="Version" src="https://img.shields.io/badge/Version-v0.5.0-blueviolet" />
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-14%2B%20(Apple%20Silicon)-blue" />
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%202004%2B%20%2F%2011%20(x64)-0078D6" />
   <img alt="Core" src="https://img.shields.io/badge/Core-Rust%20(Zero%20Deps)-orange" />
   <img alt="Idle CPU" src="https://img.shields.io/badge/Idle%20CPU-0.0%25-brightgreen" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-green" />
@@ -68,34 +69,68 @@
 - 在控台「最近文件」里一键将任意截图、口播批注图与录屏加入 **AI Agent 素材篮**，支持调整顺序与补充单条说明。
 - 点击 **「打包并复制给 AI Agent」**，自动按序归档完整素材文件夹（含结构化 `manifest.json` 与 `素材清单.md`），并把一段标准通用上下文指令写入剪贴板——无论你使用哪一款 AI Agent，直接粘贴即可开展视频剪辑成片、图文教程撰写、需求整理或问题复现分析，同时让控台本身始终保持 `2.7 MB` 轻巧无负担。
 
-### 4. 原生硬件控制与高频开关
+### 4. 纯离线内容分析命名 + 旧文件批量整理（`v0.5.0` 双端新增）
+- **纯离线零大模型、零外传**：macOS 走原生 `Vision`、Windows 走原生 `Windows.Media.Ocr` 与共享 Rust 规则引擎（`src/analyzer.rs`），结合窗口上下文与带坐标字号打分，自动识别发票、付款/账单、订单、报错、聊天、代码/终端、表格、演示/文档等场景与画面内容日期，截屏/录屏秒存后在后台异步防重名改名（纯白/低置信画面保守保留原时间戳）。
+- **旧文件批量整理与一键撤销**：支持对历史截图/录屏文件夹做安全单层流式扫描，实时切换 3 种命名风格（`日期在前` / `类型在前` / `优先内容日期`），批量改名后支持**一键逆序撤销**。
+
+### 5. Windows 10/11 原生版首发（`v0.5.0` 新增）
+- **零浏览器内核、零第三方重型包**：原生 C# + WPF + 共享 `controlforge_core.dll` 动态库，右下角圆角亚克力毛玻璃托盘控台（Win11 亚克力/圆角 + Win10 自动降级），支持图钉固定与失焦自动隐藏，空闲 CPU 占用保持 `0%`。
+- **多屏异 DPI 极速截屏与窗口去阴影**：清单启用 `PerMonitorV2`，按虚拟桌面物理像素精准铺满透明蒙版，解决 `150% + 100%` 异缩放错位；窗口模式自动用 `DWMWA_EXTENDED_FRAME_BOUNDS` 剔除透明投影边框，无损 PNG 落盘并同步写入双格式剪贴板（微信/浏览器/Word 直接粘贴）。
+- **防卡死录屏 + WASAPI 免虚拟声卡系统内录**：原生 Media Foundation H.264（硬编优先 + 微软软编自动兜底）封装 `.mp4`，WASAPI Loopback 直接内录系统声音并支持与麦克风实时单路立体声软限幅混音；内置 `4.5 秒` 停录收尾硬超时强杀与一键急救复位，选区穿透红框与悬浮停录红胶囊均启用 `WDA_EXCLUDEFROMCAPTURE` 防入镜。
+- **离线 OCR、批量整理与双端同构素材篮**：内置 `Alt+Shift+O` 框选秒识字（缺失简体中文 OCR 语言包时一键跳转系统语言设置页引导安装）、Media Foundation 低频抽帧与 `8×8` MAD 静止帧去重，AI Agent 素材篮导出结构与 macOS 版 100% 兼容。
+
+### 6. 原生硬件控制与高频开关（macOS）
 - **声音控制**：CoreAudio 直连，支持输出设备（耳机/扬声器）秒切、音量滑块、一键静音、全局系统麦克风一键闭麦。
 - **屏幕与外观**：主屏亮度调节（不支持软调的外接屏优雅提示）、深色 / 浅色模式一键切换。
 - **系统开关**：无线网络（Wi-Fi）开关与当前热点头衔、蓝牙状态与一键开关、防息屏休眠（`caffeinate` 托管）、原生登录开机自启与录屏权限实时自检。
 
 ---
 
-## 默认全局快捷键（8 组 · 设置页支持自由改键）
+## 默认全局快捷键（8 组 · 双端对照，设置页支持自由改键）
 
-所有快捷键均通过 macOS 原生 Carbon 独占热键注册，**无需辅助功能权限**，并在设置页支持点击直接按新组合键修改与冲突检测：
+macOS 通过 Carbon、Windows 通过 Win32 `RegisterHotKey`（`MOD_NOREPEAT`）原生注册，均支持在设置页点击改键、内部冲突拦截与系统占用自动回退：
 
-| 默认快捷键 | 功能 |
-| :--- | :--- |
-| `Option + Shift + C` | 随时呼出 / 收起控台面板（智能锚定右上角，防刘海屏飘窗） |
-| `Option + Shift + 4` | 极速选区截屏（零动画，落盘并自动复制剪贴板） |
-| `Option + Shift + 3` | 极速全屏截屏 |
-| `Option + Shift + V` | 口播与涂鸦批注截屏（红框 / 箭头 / 马赛克 + 说话出大片字幕） |
-| `Option + Shift + O` | 框选秒识字（原生离线 OCR 提取中英文文字并自动复制） |
-| `Option + Shift + 5` | 开始全屏录屏 / 录屏中再按直接停止并保存 |
-| `Option + Shift + 6` | 选区录屏（拖框即录） / 录屏中再按直接停止并保存 |
-| `Option + Shift + X` | 急救复位（清理所有卡死录屏进程） |
+| 功能 | macOS 默认快捷键 | Windows 默认快捷键 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 呼出 / 收起控台面板 | `Option + Shift + C` | `Alt + Shift + C` | macOS 右上角防刘海屏 / Windows 右下角贴任务栏 |
+| 极速选区截屏 | `Option + Shift + 4` | `Alt + Shift + 4` | 零动画落盘并自动复制剪贴板（避开系统 `Win+Shift+S`） |
+| 极速全屏截屏 | `Option + Shift + 3` | `Alt + Shift + 3` | 捕获鼠标所在显示器物理全屏 |
+| 全屏录屏 / 停录 | `Option + Shift + 5` | `Alt + Shift + 5` | 开始全屏录屏 / 录屏中再按直接停止并保存 |
+| 选区录屏 / 停录 | `Option + Shift + 6` | `Alt + Shift + 6` | 拖框即录，附带防入镜红框与悬浮停录胶囊 |
+| 急救复位录屏 | `Option + Shift + X` | `Alt + Shift + X` | 强行终止卡死录屏并立即复位为空闲 |
+| 框选秒识字（离线 OCR） | `Option + Shift + O` | `Alt + Shift + O` | 框选屏幕文字纯离线提取并直接进剪贴板 |
+| 口播与涂鸦批注截屏 | `Option + Shift + V` | `Alt + Shift + V`（预留） | macOS 已支持红框/箭头/马赛克+口播；Windows 划入二期 |
 
 ---
 
 ## 安装与使用
 
-### 方式一：直接下载 Release（推荐）
-1. 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 下载 `ControlForge-v0.4.0-macos-arm64.zip` 并解压。
+### Windows 10 2004+ / Windows 11（x64）
+
+#### 方式一：直接下载 Release（推荐）
+前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 按需下载对应压缩包（均附带 `SHA256SUMS.txt` 校验）：
+- **`ControlForge-win-x64-portable.zip`**（框架依赖轻量包，推荐已安装 `.NET 8 Desktop Runtime` 的电脑使用）；
+- **`ControlForge-win-x64-standalone.zip`**（独立自包含便携包，零前置依赖，解压后直接双击 `ControlForge.exe` 即可运行）。
+
+> **首次运行提示**：由于个人开源版暂未购买商业代码签名证书，首次双击从浏览器下载的 `ControlForge.exe` 时若出现 Windows Defender SmartScreen 蓝框提示，请点击 **「更多信息 → 仍要运行」**，并可先核对 `SHA256SUMS.txt` 校验值。
+
+#### 方式二：从源码编译与测试
+环境要求：Windows 10 2004 (Build 19041)+ / Windows 11、Rust MSVC 工具链（`x86_64-pc-windows-msvc`）、`.NET 8 SDK`。
+
+```powershell
+# 1. 运行 Rust 跨平台核心单元测试并编译动态库
+cargo test --target x86_64-pc-windows-msvc
+cargo build --release --target x86_64-pc-windows-msvc
+
+# 2. 编译 WPF 方案并运行全部 C# 联调单元测试（MSBuild 自动拷贝 controlforge_core.dll）
+dotnet build windows/ControlForge.sln -c Release
+dotnet test windows/ControlForge.sln -c Release --no-build
+```
+
+### macOS 14+（Apple Silicon）
+
+#### 方式一：直接下载 Release（推荐）
+1. 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 下载 `ControlForge-v0.5.0-macos-arm64.zip` 并解压。
 2. 将 `控台.app` 拖入 `/Applications` 或 `~/Applications` 后双击打开。
 3. 若首次打开提示未签名开发者应用，可执行：
    ```sh
@@ -103,7 +138,7 @@
    ```
 4. 首次使用截屏、录屏或口播批注时，按系统弹窗或控台顶栏引导授予「录屏与系统录音」权限即可。
 
-### 方式二：从源码一键编译安装
+#### 方式二：从源码一键编译安装
 
 环境要求：macOS 14+（Apple Silicon）、Xcode Command Line Tools（含 Swift 5+）、Rust 工具链（`cargo` / `rustc`）。
 
@@ -122,30 +157,29 @@ cargo test
 
 ```text
 ControlForge/
-├── .github/workflows/ci.yml   # GitHub Actions macOS 自动测试与构建流水线
-├── Cargo.toml                 # 零第三方依赖 Rust 核心静态库 (rlib + staticlib)
+├── .github/workflows/ci.yml   # GitHub Actions 双端自动测试、双包打包与 Tag 自动发版
+├── Cargo.toml                 # 零第三方依赖 Rust 跨平台核心 (rlib + staticlib + cdylib)
 ├── include/
-│   └── controlforge_core.h    # C ABI 桥接头文件
+│   └── controlforge_core.h    # C ABI 桥接头文件（双端共享状态与离线分析契约）
 ├── src/
 │   ├── lib.rs                 # FFI 导出与全局运行时
-│   ├── recorder.rs            # 防卡死录屏状态机、看门狗巡检与急救强杀
-│   ├── screenshot.rs          # 零动画极速截屏引擎
-│   ├── system.rs              # 防休眠托管、Wi-Fi、深色模式、外部残留进程巡检
-│   ├── config.rs              # 原子持久化配置与最近 20 条记录
+│   ├── analyzer.rs            # 跨平台纯离线内容分析、10 类中文场景模板与命名引擎
+│   ├── config.rs              # 双端原子持久化配置与最近 20 条记录
 │   ├── json.rs                # 零依赖安全 JSON 编解码
-│   └── tests.rs               # 单元测试（状态机、崩溃恢复、僵尸进程强杀等）
-├── app/
-│   ├── ControlForgeApp.swift  # 菜单栏常驻、智能右上角独立面板与生命周期管理
-│   ├── ControlPanelView.swift # 原生毛玻璃控制中心界面、素材篮与设置页
-│   ├── FloatingSupport.swift  # 8 组多热键中心、自由改键器、录屏悬浮条与浮窗提示
-│   ├── OcrAndPin.swift        # Vision 离线秒识字（OCR）与滚轮缩放悬浮贴图置顶
-│   ├── VoiceAnnotator.swift   # 按需离线口播识别、红框/箭头/马赛克涂鸦与高清成图
-│   ├── SystemAudioRecorder.swift # ScreenCaptureKit + AVAssetWriter 免虚拟声卡系统内录
-│   ├── VideoBasket.swift      # AI Agent 素材篮打包器与通用多模态上下文指令生成
-│   ├── ShowcaseRenderer.swift # README 展示图离屏渲染器
-│   ├── RegionSelector.swift   # 选区录屏框选蒙版与纯穿透红虚线框
-│   ├── RustBridge.swift       # Swift <-> Rust 状态桥接与独立并发队列
-│   └── SystemHardware.swift   # CoreAudio / DisplayServices / IOBluetooth / SMAppService 直连
+│   ├── recorder.rs            # 录屏状态机、看门狗巡检与急救强杀
+│   ├── platform/              # macOS / Windows / Fallback 条件编译平台隔离层
+│   └── tests.rs               # 19 项跨平台 Rust 单元测试
+├── app/                       # macOS 原生 SwiftUI + AppKit 界面与媒体/硬件管线
+│   ├── CaptureAnalyzer.swift  # macOS Vision 离线分析、视频抽帧与 Spotlight 注释
+│   ├── BatchOrganizerWindow.swift # 旧文件批量整理预览与一键撤销窗口
+│   └── ...                    # 控台面板、系统内录、口播涂鸦批注、素材篮、热键等
+├── windows/                   # Windows 原生 C# + WPF 工程（.NET 8，零第三方重型依赖）
+│   ├── ControlForge.sln       # Visual Studio / dotnet 解决方案
+│   ├── Directory.Build.props  # 统一目标框架与 controlforge_core.dll 自动探测
+│   ├── ControlForge.App/      # WPF 主应用（Bridge / State / Services / Views）
+│   └── ControlForge.Core.Tests/ # 20 组 C# 联调与业务无头单元测试
+├── docs/
+│   └── windows-port-plan.md   # Windows 原生版详细架构设计方案
 └── scripts/
     ├── make-icon.swift        # 矢量绘制应用图标脚本
     ├── build-app.sh           # 编译链接、固定证书自动识别与打包脚本
