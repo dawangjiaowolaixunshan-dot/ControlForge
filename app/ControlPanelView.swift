@@ -1,5 +1,4 @@
 import AppKit
-import CoreAudio
 import SwiftUI
 
 struct ControlPanelView: View {
@@ -10,7 +9,6 @@ struct ControlPanelView: View {
     let quitApp: () -> Void
 
     @State private var showSettings = false
-    @State private var showHardware = false
     @State private var searchText = ""
     @State private var selectedCategory = "全部"
 
@@ -48,7 +46,6 @@ struct ControlPanelView: View {
                             recordingCard
                             videoBasketCard
                             recentHistoryCard
-                            hardwareDrawerCard
                         }
                     }.padding(.bottom, 6)
                 }
@@ -197,11 +194,19 @@ struct ControlPanelView: View {
                         ForEach(RecordingQualityPreset.allCases) { Text($0.label).tag($0) }
                     }.labelsHidden().pickerStyle(.menu).frame(width: 96).controlSize(.small)
                 }
-                HStack(spacing: 4.5) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
                     chip("系统内录声", "speaker.wave.2.fill", store.config.record_system_audio) { store.updateConfig { $0.record_system_audio.toggle() } }
                     chip("同步录麦", "mic.fill", store.config.record_microphone) { store.updateConfig { $0.record_microphone.toggle() } }
                     chip("显示点击", "cursorarrow.click", store.config.show_clicks_in_recording) { store.updateConfig { $0.show_clicks_in_recording.toggle() } }
                     chip("按键回显", "command", store.showKeystrokesInRecording) { store.showKeystrokesInRecording.toggle() }
+                    chip(store.keepAwake ? "防休眠中" : "防休眠", "cup.and.saucer.fill", store.keepAwake, tint: .orange) { store.toggleKeepAwake() }
+                    chip(store.inputMuted ? "已闭麦" : "一键闭麦", store.inputMuted ? "mic.slash.fill" : "mic.badge.xmark", store.inputMuted, tint: .red) { store.toggleInputMute() }
+                }
+            }
+            if store.recorder.isRecording || store.recorder.isStopping {
+                HStack(spacing: 6) {
+                    chip(store.keepAwake ? "防休眠中" : "防休眠", "cup.and.saucer.fill", store.keepAwake, tint: .orange) { store.toggleKeepAwake() }
+                    chip(store.inputMuted ? "已闭麦" : "一键闭麦", store.inputMuted ? "mic.slash.fill" : "mic.badge.xmark", store.inputMuted, tint: .red) { store.toggleInputMute() }
                 }
             }
             replayBufferBar
@@ -439,55 +444,6 @@ struct ControlPanelView: View {
         .help("\(item.fileName)\n按住可直接拖拽到微信、飞书或 AI 对话框")
     }
 
-    // MARK: - 硬件控制抽屉（紧凑省空间）
-
-    private var hardwareDrawerCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.easeInOut(duration: 0.18)) { showHardware.toggle() } } label: {
-                HStack {
-                    Label("声音 · 亮度 · 系统开关", systemImage: "dial.medium").font(.system(size: 12, weight: .semibold)).foregroundColor(.primary)
-                    Spacer()
-                    HStack(spacing: 6) {
-                        if store.keepAwake { badge("防休眠", .orange) }
-                        if store.inputMuted { badge("闭麦", .red) }
-                        if store.wifi.available { badge(store.wifi.powered_on ? (store.wifi.network_name ?? "Wi-Fi") : "断网", store.wifi.powered_on ? .blue : .gray) }
-                    }
-                    Image(systemName: showHardware ? "chevron.up" : "chevron.down").font(.system(size: 10.5)).foregroundColor(.secondary)
-                }
-            }.buttonStyle(.plain)
-
-            if showHardware {
-                if !store.outputDevices.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "hifispeaker").font(.system(size: 11)).foregroundColor(.secondary)
-                        Picker("输出", selection: Binding(get: { store.selectedOutputDeviceID }, set: { store.selectOutputDevice($0) })) {
-                            ForEach(store.outputDevices) { Text($0.name).tag($0.id) }
-                        }.labelsHidden().controlSize(.small)
-                    }
-                }
-                HStack(spacing: 7) {
-                    Button { store.toggleOutputMute() } label: { Image(systemName: store.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").foregroundColor(store.outputMuted ? .red : .blue).frame(width: 18) }.buttonStyle(.plain)
-                    Slider(value: Binding(get: { Double(store.outputVolume) }, set: { store.setVolume(Float($0)) }), in: 0...1).controlSize(.small)
-                    Text("\(Int(round(store.outputVolume * 100)))%").font(.system(size: 10).monospacedDigit()).frame(width: 30, alignment: .trailing)
-                }
-                if let br = store.brightness {
-                    HStack(spacing: 7) {
-                        Image(systemName: "sun.max.fill").foregroundColor(.orange).frame(width: 18)
-                        Slider(value: Binding(get: { Double(br) }, set: { store.setBrightness(Float($0)) }), in: 0.05...1).controlSize(.small)
-                        Text("\(Int(round(br * 100)))%").font(.system(size: 10).monospacedDigit()).frame(width: 30, alignment: .trailing)
-                    }
-                }
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                    tileBtn("Wi-Fi", store.wifi.powered_on ? (store.wifi.network_name ?? "已开启") : "已关闭", "wifi", store.wifi.powered_on, .blue) { store.toggleWifi() }
-                    tileBtn("蓝牙", store.bluetooth.poweredOn ? "已开启" : "已关闭", "dot.radiowaves.left.and.right", store.bluetooth.poweredOn, .indigo) { store.toggleBluetooth() }
-                    tileBtn("防休眠", store.keepAwake ? "常亮中" : "正常", "cup.and.saucer.fill", store.keepAwake, .orange) { store.toggleKeepAwake() }
-                    tileBtn("外观", store.darkMode ? "深色" : "浅色", store.darkMode ? "moon.fill" : "sun.max.fill", store.darkMode, .purple) { store.toggleDarkMode() }
-                    tileBtn("全局闭麦", store.inputMuted ? "已闭麦" : "开启中", store.inputMuted ? "mic.slash.fill" : "mic.fill", store.inputMuted, .red) { store.toggleInputMute() }
-                }
-            }
-        }.modifier(PanelCard())
-    }
-
     // MARK: - 设置页
 
     private var settingsSection: some View {
@@ -582,28 +538,14 @@ struct ControlPanelView: View {
         }.buttonStyle(.plain)
     }
 
-    private func chip(_ title: String, _ icon: String, _ on: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(_ title: String, _ icon: String, _ on: Bool, tint: Color = .accentColor, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 3.5) {
                 Image(systemName: icon).font(.system(size: 9.5))
                 Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1)
-            }.padding(.horizontal, 6.5).padding(.vertical, 4.5)
-                .background(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                .foregroundColor(on ? .accentColor : .secondary).clipShape(Capsule())
-        }.buttonStyle(.plain)
-    }
-
-    private func tileBtn(_ title: String, _ sub: String, _ icon: String, _ on: Bool, _ tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundColor(on ? .white : .secondary)
-                    .frame(width: 24, height: 24).background(on ? tint : Color.primary.opacity(0.08)).clipShape(Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 11, weight: .semibold)).foregroundColor(.primary)
-                    Text(sub).font(.system(size: 9.5)).foregroundColor(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }.padding(7).background(on ? tint.opacity(0.13) : Color.primary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 9))
+            }.frame(maxWidth: .infinity).padding(.horizontal, 6).padding(.vertical, 4.5)
+                .background(on ? tint.opacity(0.18) : Color.primary.opacity(0.06))
+                .foregroundColor(on ? tint : .secondary).clipShape(Capsule())
         }.buttonStyle(.plain)
     }
 
@@ -621,10 +563,6 @@ struct ControlPanelView: View {
             Button("打开") { SystemHardware.openFolder(path: path) }.controlSize(.mini)
             Button("更改") { if let p = SystemHardware.chooseDirectory(initialPath: path) { onChoose(p) } }.controlSize(.mini)
         }
-    }
-
-    private func badge(_ text: String, _ tint: Color) -> some View {
-        Text(text).font(.system(size: 9.5, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 1.5).background(tint.opacity(0.15)).foregroundColor(tint).clipShape(Capsule())
     }
 
     private func metaLine(_ item: HistoryItem) -> String {

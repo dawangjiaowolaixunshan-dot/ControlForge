@@ -81,8 +81,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
  <key>NSScreenCaptureUsageDescription</key><string>控台需要屏幕录制权限以提供防卡死录屏、系统声音内录与零动画极速截屏功能。</string>
  <key>NSMicrophoneUsageDescription</key><string>控台仅在开启同步录麦、点击口播批注或调整输入静音时访问麦克风。</string>
  <key>NSSpeechRecognitionUsageDescription</key><string>控台仅在你主动点击口播批注时使用本地语音识别将口播内容转为图片字幕，平时不进行任何后台监听。</string>
- <key>NSBluetoothAlwaysUsageDescription</key><string>控台需要访问蓝牙状态以提供快捷蓝牙开关。</string>
- <key>NSAppleEventsUsageDescription</key><string>控台需要自动化权限以一键切换系统深色与浅色外观。</string>
 </dict>
 </plist>
 PLIST

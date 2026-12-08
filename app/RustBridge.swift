@@ -1,5 +1,4 @@
 import AppKit
-import CoreAudio
 import Foundation
 import ImageIO
 import SwiftUI
@@ -12,8 +11,6 @@ struct RecorderSnapshot: Codable, Equatable {
     var isStopping: Bool { phase == "stopping" }
     static let idle = RecorderSnapshot(phase: "idle", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: nil, last_finished_path: nil, external_capture_count: 0)
 }
-
-struct WifiSnapshot: Codable, Equatable { let available: Bool; let device: String?; let powered_on: Bool; let network_name: String? }
 
 struct ConfigSnapshot: Codable, Equatable {
     var screenshot_dir = ""; var recording_dir = ""; var auto_copy_screenshot = true
@@ -123,7 +120,6 @@ private struct SearchHistoryResponse: Decodable {
     let items: [HistoryItem]?
 }
 
-struct CoreSnapshot: Codable { let ok: Bool; let recorder: RecorderSnapshot; let keep_awake: Bool; let wifi: WifiSnapshot; let dark_mode: Bool; let config: ConfigSnapshot; let history: [HistoryItem] }
 struct LightSnapshot: Codable { let ok: Bool; let recorder: RecorderSnapshot; let keep_awake: Bool; let config: ConfigSnapshot; let history: [HistoryItem] }
 struct GenericActionResponse: Codable { let ok: Bool; let message: String; let cancelled: Bool?; let path: String?; let mode: String?; let auto_copy: Bool?; let forced_kill: Bool?; let duration_secs: UInt64? }
 enum ToastKind { case info, success, warning, error }
@@ -132,20 +128,12 @@ struct ToastMessage: Equatable { let text: String; let kind: ToastKind }
 final class ControlCenterStore: ObservableObject {
     @Published var recorder = RecorderSnapshot.idle
     @Published var keepAwake = false
-    @Published var wifi = WifiSnapshot(available: false, device: nil, powered_on: false, network_name: nil)
-    @Published var darkMode = false
     @Published var config = ConfigSnapshot()
     @Published var history: [HistoryItem] = []
 
     @Published var hasScreenPermission = SystemHardware.hasScreenCapturePermission()
     @Published var launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
-    @Published var outputDevices: [AudioOutputDevice] = []
-    @Published var selectedOutputDeviceID: AudioDeviceID = 0
-    @Published var outputVolume: Float = 0.5
-    @Published var outputMuted = false
     @Published var inputMuted = false
-    @Published var brightness: Float?
-    @Published var bluetooth = BluetoothHardwareState(available: false, poweredOn: false)
 
     @Published var isScreenshotRunning = false
     @Published var isRecordingTransition = false
@@ -333,18 +321,16 @@ final class ControlCenterStore: ObservableObject {
     func refreshAll() {
         pollQueue.async { [weak self] in
             guard let self else { return }
-            let snap = self.decode(self.rustCall { cf_get_snapshot() }, CoreSnapshot.self)
-            let devs = SystemHardware.listOutputDevices(), defOut = SystemHardware.defaultOutputDeviceID()
-            let vol = SystemHardware.getOutputVolume(), om = SystemHardware.isOutputMuted(), im = SystemHardware.isInputMuted()
-            let br = SystemHardware.getMainDisplayBrightness(), bt = SystemHardware.getBluetoothState(), perm = SystemHardware.hasScreenCapturePermission()
+            let snap = self.decode(self.rustCall { cf_get_light_snapshot() }, LightSnapshot.self)
+            let im = SystemHardware.isInputMuted()
+            let perm = SystemHardware.hasScreenCapturePermission()
             DispatchQueue.main.async {
                 if let snap, snap.ok {
                     self.applyCommon(snap.recorder, snap.keep_awake, snap.config, snap.history)
-                    self.wifi = snap.wifi; self.darkMode = snap.dark_mode
                 }
-                self.hasScreenPermission = perm; self.launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
-                self.outputDevices = devs; self.selectedOutputDeviceID = defOut; self.outputVolume = vol
-                self.outputMuted = om; self.inputMuted = im; self.brightness = br; self.bluetooth = bt
+                self.hasScreenPermission = perm
+                self.launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
+                self.inputMuted = im
                 self.onStatusBarNeedUpdate?()
             }
         }
@@ -947,31 +933,14 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
-    // MARK: - 系统硬件与配置管理
+    // MARK: - 录屏辅助开关与配置管理
 
     func toggleKeepAwake() { let t = !keepAwake; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_keep_awake(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
-    func toggleWifi() { let t = !wifi.powered_on; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_wifi_enabled(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
-    func toggleDarkMode() { let t = !darkMode; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_dark_mode(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
-    func toggleBluetooth() {
-        guard bluetooth.available else { SystemHardware.openBluetoothSettings(); return }
-        let t = !bluetooth.poweredOn; _ = SystemHardware.setBluetoothPowered(t)
-        bluetooth = BluetoothHardwareState(available: true, poweredOn: t); showToast(t ? "蓝牙已开启" : "蓝牙已关闭")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.bluetooth = SystemHardware.getBluetoothState() }
-    }
-    func selectOutputDevice(_ id: AudioDeviceID) {
-        if SystemHardware.setDefaultOutputDevice(id) {
-            selectedOutputDeviceID = id; outputVolume = SystemHardware.getOutputVolume(); outputMuted = SystemHardware.isOutputMuted()
-            if let d = outputDevices.first(where: { $0.id == id }) { showToast("已切换输出：\(d.name)") }
-        }
-    }
-    func setVolume(_ v: Float) { outputVolume = v; SystemHardware.setOutputVolume(v); if v > 0.01 && outputMuted { outputMuted = false } }
-    func toggleOutputMute() { outputMuted.toggle(); SystemHardware.setOutputMuted(outputMuted) }
     func toggleInputMute() {
         let next = !inputMuted
         if SystemHardware.setInputMuted(next) { inputMuted = next; showToast(next ? "系统麦克风已静音" : "系统麦克风已取消静音") }
         else { showToast("当前输入设备不支持静音切换", kind: .warning) }
     }
-    func setBrightness(_ v: Float) { brightness = v; _ = SystemHardware.setMainDisplayBrightness(v) }
     func setLaunchAtLogin(_ on: Bool) {
         switch SystemHardware.setLaunchAtLogin(on) {
         case .success(let active): launchAtLogin = active; showToast(active ? "已开启开机自启" : "已关闭开机自启")
