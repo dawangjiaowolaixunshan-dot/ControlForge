@@ -14,6 +14,7 @@ public sealed record AppConfig
     [JsonPropertyName("auto_analyze_capture")] public bool AutoAnalyzeCapture { get; init; } = true;
     [JsonPropertyName("rename_analyzed_files")] public bool RenameAnalyzedFiles { get; init; } = true;
     [JsonPropertyName("naming_style")] public string NamingStyle { get; init; } = "date_first";
+    [JsonPropertyName("recording_preset")] public string RecordingPreset { get; init; } = "balanced";
 }
 
 public sealed record AppConfigPatch
@@ -27,6 +28,7 @@ public sealed record AppConfigPatch
     [JsonPropertyName("auto_analyze_capture")] public bool? AutoAnalyzeCapture { get; init; }
     [JsonPropertyName("rename_analyzed_files")] public bool? RenameAnalyzedFiles { get; init; }
     [JsonPropertyName("naming_style")] public string? NamingStyle { get; init; }
+    [JsonPropertyName("recording_preset")] public string? RecordingPreset { get; init; }
 }
 
 public sealed record CaptureRecord
@@ -43,6 +45,12 @@ public sealed record CaptureRecord
     [JsonPropertyName("category")] public string? Category { get; init; }
     [JsonPropertyName("app_name")] public string? AppName { get; init; }
     [JsonPropertyName("summary")] public string? Summary { get; init; }
+    [JsonPropertyName("ocr_text")] public string? OcrText { get; init; }
+    [JsonPropertyName("amount_cents")] public long? AmountCents { get; init; }
+    [JsonPropertyName("invoice_no")] public string? InvoiceNo { get; init; }
+    [JsonPropertyName("sensitive_count")] public uint? SensitiveCount { get; init; }
+    [JsonPropertyName("storyboard_path")] public string? StoryboardPath { get; init; }
+    [JsonPropertyName("keyframe_timeline")] public string? KeyframeTimeline { get; init; }
 
     [JsonIgnore] public string FileName => string.IsNullOrWhiteSpace(Path) ? "未命名文件" : System.IO.Path.GetFileName(Path);
     [JsonIgnore] public string TitleOrFileName => !string.IsNullOrWhiteSpace(DisplayTitle) ? DisplayTitle! : FileName;
@@ -51,7 +59,7 @@ public sealed record CaptureRecord
     [JsonIgnore] public bool HasContentDate => !string.IsNullOrWhiteSpace(ContentDate);
     [JsonIgnore] public bool IsInBasket { get; init; }
     [JsonIgnore] public string BasketActionLabel => IsInBasket ? "移出篮" : "+素材篮";
-    [JsonIgnore] public string SearchableText => $"{FileName} {DisplayTitle} {Category} {AppName} {ContentDate} {Summary}".ToLowerInvariant();
+    [JsonIgnore] public string SearchableText => $"{FileName} {DisplayTitle} {Category} {AppName} {ContentDate} {Summary} {OcrText} {InvoiceNo}".ToLowerInvariant();
 
     [JsonIgnore]
     public bool IsImageRecord => string.Equals(Kind, "screenshot", StringComparison.OrdinalIgnoreCase)
@@ -179,6 +187,17 @@ public sealed record VideoFramesAnalysisRequest
     [JsonPropertyName("frames")] public List<VideoFrameInput> Frames { get; init; } = [];
 }
 
+public sealed record SensitiveBox
+{
+    [JsonPropertyName("kind")] public string Kind { get; init; } = string.Empty;
+    [JsonPropertyName("label")] public string Label { get; init; } = string.Empty;
+    [JsonPropertyName("masked_preview")] public string MaskedPreview { get; init; } = string.Empty;
+    [JsonPropertyName("x")] public double X { get; init; }
+    [JsonPropertyName("y")] public double Y { get; init; }
+    [JsonPropertyName("w")] public double W { get; init; }
+    [JsonPropertyName("h")] public double H { get; init; }
+}
+
 public sealed record CaptureAnalysisResponse
 {
     [JsonPropertyName("ok")] public bool Ok { get; init; }
@@ -192,6 +211,10 @@ public sealed record CaptureAnalysisResponse
     [JsonPropertyName("confidence")] public double Confidence { get; init; }
     [JsonPropertyName("should_rename")] public bool ShouldRename { get; init; }
     [JsonPropertyName("suggested_filename")] public string? SuggestedFilename { get; init; }
+    [JsonPropertyName("sensitive_boxes")] public List<SensitiveBox>? SensitiveBoxes { get; init; }
+    [JsonPropertyName("ocr_text")] public string? OcrText { get; init; }
+    [JsonPropertyName("amount_cents")] public long? AmountCents { get; init; }
+    [JsonPropertyName("invoice_no")] public string? InvoiceNo { get; init; }
 }
 
 public sealed record FormatAnalysisInput
@@ -220,4 +243,89 @@ public sealed record FormatFilenameResponse
     [JsonPropertyName("message")] public string? Message { get; init; }
     [JsonPropertyName("should_rename")] public bool ShouldRename { get; init; }
     [JsonPropertyName("suggested_filename")] public string? SuggestedFilename { get; init; }
+}
+
+public sealed record UpdateCaptureMetadataRequest
+{
+    [JsonPropertyName("old_path")] public string OldPath { get; init; } = string.Empty;
+    [JsonPropertyName("new_path")] public string? NewPath { get; init; }
+    [JsonPropertyName("display_title")] public string? DisplayTitle { get; init; }
+    [JsonPropertyName("content_date")] public string? ContentDate { get; init; }
+    [JsonPropertyName("category")] public string? Category { get; init; }
+    [JsonPropertyName("app_name")] public string? AppName { get; init; }
+    [JsonPropertyName("summary")] public string? Summary { get; init; }
+    [JsonPropertyName("ocr_text")] public string? OcrText { get; init; }
+    [JsonPropertyName("amount_cents")] public long? AmountCents { get; init; }
+    [JsonPropertyName("invoice_no")] public string? InvoiceNo { get; init; }
+    [JsonPropertyName("sensitive_count")] public uint? SensitiveCount { get; init; }
+    [JsonPropertyName("storyboard_path")] public string? StoryboardPath { get; init; }
+    [JsonPropertyName("keyframe_timeline")] public string? KeyframeTimeline { get; init; }
+}
+
+public sealed record HistorySearchRequest
+{
+    [JsonPropertyName("query")] public string? Query { get; init; }
+    [JsonPropertyName("category")] public string? Category { get; init; }
+    [JsonPropertyName("kind")] public string? Kind { get; init; }
+    [JsonPropertyName("date_from")] public string? DateFrom { get; init; }
+    [JsonPropertyName("date_to")] public string? DateTo { get; init; }
+    [JsonPropertyName("limit")] public int? Limit { get; init; }
+}
+
+public sealed record HistorySearchResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+    [JsonPropertyName("message")] public string? Message { get; init; }
+    [JsonPropertyName("total_indexed")] public int TotalIndexed { get; init; }
+    [JsonPropertyName("matched_count")] public int MatchedCount { get; init; }
+    [JsonPropertyName("invoice_count")] public int InvoiceCount { get; init; }
+    [JsonPropertyName("total_amount_cents")] public long TotalAmountCents { get; init; }
+    [JsonPropertyName("duplicate_invoice_count")] public int DuplicateInvoiceCount { get; init; }
+    [JsonPropertyName("items")] public List<CaptureRecord>? Items { get; init; }
+}
+
+public sealed record BasketPersistItem
+{
+    [JsonPropertyName("id")] public string Id { get; init; } = string.Empty;
+    [JsonPropertyName("source_path")] public string SourcePath { get; init; } = string.Empty;
+    [JsonPropertyName("kind")] public string Kind { get; init; } = "screenshot";
+    [JsonPropertyName("note")] public string Note { get; init; } = string.Empty;
+    [JsonPropertyName("duration_secs")] public ulong? DurationSecs { get; init; }
+    [JsonPropertyName("display_title")] public string? DisplayTitle { get; init; }
+    [JsonPropertyName("category")] public string? Category { get; init; }
+    [JsonPropertyName("content_date")] public string? ContentDate { get; init; }
+    [JsonPropertyName("captured_at")] public string? CapturedAt { get; init; }
+    [JsonPropertyName("app_name")] public string? AppName { get; init; }
+    [JsonPropertyName("summary")] public string? Summary { get; init; }
+}
+
+public sealed record BasketStateResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+    [JsonPropertyName("message")] public string? Message { get; init; }
+    [JsonPropertyName("items")] public List<BasketPersistItem>? Items { get; init; }
+}
+
+public sealed record ReimbursementExportResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+    [JsonPropertyName("message")] public string? Message { get; init; }
+    [JsonPropertyName("output_dir")] public string? OutputDir { get; init; }
+    [JsonPropertyName("csv_path")] public string? CsvPath { get; init; }
+    [JsonPropertyName("markdown_path")] public string? MarkdownPath { get; init; }
+    [JsonPropertyName("manifest_path")] public string? ManifestPath { get; init; }
+    [JsonPropertyName("invoice_count")] public int InvoiceCount { get; init; }
+    [JsonPropertyName("total_amount_cents")] public long TotalAmountCents { get; init; }
+    [JsonPropertyName("duplicate_invoice_count")] public int DuplicateInvoiceCount { get; init; }
+}
+
+public sealed record BugReportExportResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+    [JsonPropertyName("message")] public string? Message { get; init; }
+    [JsonPropertyName("bundle_dir")] public string? BundleDir { get; init; }
+    [JsonPropertyName("markdown_path")] public string? MarkdownPath { get; init; }
+    [JsonPropertyName("manifest_path")] public string? ManifestPath { get; init; }
+    [JsonPropertyName("prompt_text")] public string? PromptText { get; init; }
+    [JsonPropertyName("item_count")] public int ItemCount { get; init; }
 }

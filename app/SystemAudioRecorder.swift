@@ -62,22 +62,43 @@ final class NativeSystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegat
         try? fm.removeItem(at: fileURL)
 
         let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = shareable.displays.first else {
+        let (targetID, scale): (CGDirectDisplayID?, Int) = await MainActor.run {
+            let screen = region.map {
+                DisplayCoordinateMapper.screenContaining(cgRect: CGRect(x: Int($0.x), y: Int($0.y), width: Int($0.width), height: Int($0.height)))
+            } ?? DisplayCoordinateMapper.screenContainingMouse()
+            return (DisplayCoordinateMapper.displayID(for: screen), max(1, Int(screen.backingScaleFactor)))
+        }
+        guard let display = (targetID.flatMap { id in shareable.displays.first(where: { $0.displayID == id }) } ?? shareable.displays.first) else {
             throw NSError(domain: "ControlForge.SCK", code: 2, userInfo: [NSLocalizedDescriptionKey: "未找到可录制的显示器"])
         }
         let selfPID = ProcessInfo.processInfo.processIdentifier
         let filter = SCContentFilter(display: display, excludingApplications: shareable.applications.filter { $0.processID == selfPID }, exceptingWindows: [])
 
-        let scale = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
         let cfg = SCStreamConfiguration()
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: preset.fps)
         cfg.queueDepth = 5; cfg.showsCursor = true; cfg.capturesAudio = true
         cfg.excludesCurrentProcessAudio = true; cfg.sampleRate = 48_000; cfg.channelCount = 2
 
-        var w = region.map { Int($0.width) * scale } ?? (display.width * scale)
-        var h = region.map { Int($0.height) * scale } ?? (display.height * scale)
-        if let r = region { cfg.sourceRect = CGRect(x: Int(r.x), y: Int(r.y), width: Int(r.width), height: Int(r.height)) }
+        let displayRect = CGRect(x: 0, y: 0, width: CGFloat(display.width), height: CGFloat(display.height))
+        var w = display.width * scale
+        var h = display.height * scale
+        if let r = region {
+            let origin = CGDisplayBounds(display.displayID).origin
+            let localRect = CGRect(
+                x: CGFloat(r.x) - origin.x,
+                y: CGFloat(r.y) - origin.y,
+                width: CGFloat(r.width),
+                height: CGFloat(r.height)
+            )
+            let clipped = localRect.intersection(displayRect)
+            guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else {
+                throw NSError(domain: "ControlForge.SCK", code: 5, userInfo: [NSLocalizedDescriptionKey: "选区不在有效显示器范围内"])
+            }
+            cfg.sourceRect = clipped
+            w = Int(round(clipped.width)) * scale
+            h = Int(round(clipped.height)) * scale
+        }
         if w > preset.maxWidth { let ratio = Double(preset.maxWidth) / Double(w); w = preset.maxWidth; h = Int(Double(h) * ratio) }
         w = max(64, w - (w % 2)); h = max(64, h - (h % 2))
         cfg.width = w; cfg.height = h

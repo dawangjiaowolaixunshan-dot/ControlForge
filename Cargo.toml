@@ -1,6 +1,6 @@
 [package]
 name = "controlforge_core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "ControlForge 跨平台控制中心 Rust 核心引擎"
 

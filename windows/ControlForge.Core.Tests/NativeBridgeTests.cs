@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using ControlForge.App.Bridge;
 using ControlForge.App.Services;
 using Xunit;
@@ -353,5 +354,93 @@ public sealed class NativeBridgeTests
                 File.Delete(tempFile);
             }
         }
+    }
+
+    [Fact]
+    public void ContractModels_V060JsonRoundTrip_PreservesPresetSensitiveBoxesAndInvoiceFields()
+    {
+        var cfg = new AppConfig
+        {
+            ScreenshotDir = @"D:\Shots",
+            RecordingDir = @"D:\Recs",
+            RecordingPreset = "high",
+            NamingStyle = "kind_first"
+        };
+        string cfgJson = JsonSerializer.Serialize(cfg, RustCoreBridge.JsonOptions);
+        Assert.Contains("\"recording_preset\":\"high\"", cfgJson, StringComparison.Ordinal);
+        AppConfig? cfgBack = JsonSerializer.Deserialize<AppConfig>(cfgJson, RustCoreBridge.JsonOptions);
+        Assert.Equal(cfg, cfgBack);
+
+        AppConfig? legacyCfg = JsonSerializer.Deserialize<AppConfig>("{\"screenshot_dir\":\"A\"}", RustCoreBridge.JsonOptions);
+        Assert.NotNull(legacyCfg);
+        Assert.Equal("balanced", legacyCfg!.RecordingPreset);
+
+        var rec = new CaptureRecord
+        {
+            Id = "shot-1",
+            Kind = "screenshot",
+            Mode = "region",
+            Path = @"D:\Shots\invoice.png",
+            CreatedAtEpoch = 1765110000,
+            SizeBytes = 2048,
+            DisplayTitle = "阿里云_398元",
+            Category = "发票",
+            OcrText = "浙江增值税电子普通发票 398.00",
+            AmountCents = 39800,
+            InvoiceNo = "24332000000123456789",
+            SensitiveCount = 2,
+            StoryboardPath = @"D:\Recs\story.png",
+            KeyframeTimeline = "00:01|00:05"
+        };
+        string recJson = JsonSerializer.Serialize(rec, RustCoreBridge.JsonOptions);
+        Assert.Contains("\"ocr_text\":", recJson, StringComparison.Ordinal);
+        Assert.Contains("\"amount_cents\":39800", recJson, StringComparison.Ordinal);
+        Assert.Contains("\"invoice_no\":\"24332000000123456789\"", recJson, StringComparison.Ordinal);
+        Assert.Contains("\"sensitive_count\":2", recJson, StringComparison.Ordinal);
+        CaptureRecord? recBack = JsonSerializer.Deserialize<CaptureRecord>(recJson, RustCoreBridge.JsonOptions);
+        Assert.NotNull(recBack);
+        Assert.Equal(39800L, recBack!.AmountCents);
+        Assert.Equal("24332000000123456789", recBack.InvoiceNo);
+        Assert.Equal(2u, recBack.SensitiveCount);
+        Assert.Contains("24332000000123456789", recBack.SearchableText, StringComparison.Ordinal);
+        Assert.Contains("浙江增值税电子普通发票", recBack.SearchableText, StringComparison.Ordinal);
+
+        var analysis = new CaptureAnalysisResponse
+        {
+            Ok = true,
+            Category = "发票",
+            DisplayTitle = "阿里云_398元",
+            OcrText = "发票代码 033002100111 价税合计 398.00",
+            AmountCents = 39800,
+            InvoiceNo = "033002100111",
+            SensitiveBoxes =
+            [
+                new SensitiveBox
+                {
+                    Kind = "phone",
+                    Label = "手机号",
+                    MaskedPreview = "138****8888",
+                    X = 0.12,
+                    Y = 0.34,
+                    W = 0.20,
+                    H = 0.04
+                }
+            ]
+        };
+        string analysisJson = JsonSerializer.Serialize(analysis, RustCoreBridge.JsonOptions);
+        Assert.Contains("\"sensitive_boxes\":[", analysisJson, StringComparison.Ordinal);
+        Assert.Contains("\"masked_preview\":\"138****8888\"", analysisJson, StringComparison.Ordinal);
+        Assert.Contains("\"amount_cents\":39800", analysisJson, StringComparison.Ordinal);
+        Assert.Contains("\"invoice_no\":\"033002100111\"", analysisJson, StringComparison.Ordinal);
+        Assert.Contains("\"ocr_text\":", analysisJson, StringComparison.Ordinal);
+        CaptureAnalysisResponse? analysisBack = JsonSerializer.Deserialize<CaptureAnalysisResponse>(analysisJson, RustCoreBridge.JsonOptions);
+        Assert.NotNull(analysisBack);
+        Assert.Equal(39800L, analysisBack!.AmountCents);
+        Assert.Equal("033002100111", analysisBack.InvoiceNo);
+        Assert.Equal("发票代码 033002100111 价税合计 398.00", analysisBack.OcrText);
+        Assert.NotNull(analysisBack.SensitiveBoxes);
+        Assert.Single(analysisBack.SensitiveBoxes!);
+        Assert.Equal("phone", analysisBack.SensitiveBoxes![0].Kind);
+        Assert.Equal("138****8888", analysisBack.SensitiveBoxes[0].MaskedPreview);
     }
 }

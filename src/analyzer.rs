@@ -1,9 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::config::is_valid_naming_style;
 use crate::json::{json_f64, json_opt_str, json_str, parse_json, JsonValue};
 use crate::platform::{datetime_to_epoch_secs, epoch_to_local_datetime, is_valid_calendar_date, now_epoch_secs, DateTimeParts};
+
+fn json_opt_i64(input: Option<i64>) -> String {
+    input.map(|v| v.to_string()).unwrap_or_else(|| "null".into())
+}
 
 const RENAME_CONFIDENCE_THRESHOLD: f64 = 0.35;
 
@@ -51,10 +55,31 @@ impl CaptureNamingStyle {
 }
 
 #[derive(Debug, Clone)]
-pub struct OcrTextBlock { pub text: String, pub x: f64, pub y: f64, #[allow(dead_code)] pub w: f64, pub h: f64, pub confidence: f64 }
+pub struct OcrTextBlock { pub text: String, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub confidence: f64 }
 impl OcrTextBlock {
     pub fn max_y(&self) -> f64 { self.y + self.h }
     pub fn mid_y(&self) -> f64 { self.y + self.h * 0.5 }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensitiveBox {
+    pub kind: String,
+    pub label: String,
+    pub masked_preview: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl SensitiveBox {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"kind\":{},\"label\":{},\"masked_preview\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+            json_str(&self.kind), json_str(&self.label), json_str(&self.masked_preview),
+            json_f64(self.x), json_f64(self.y), json_f64(self.w), json_f64(self.h),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,14 +92,17 @@ pub struct LogicalRow { pub text: String, pub mid_y: f64, pub max_height: f64, p
 pub struct CaptureAnalysisResult {
     pub display_title: String, pub category: String, pub app_name: Option<String>, pub window_title: Option<String>,
     pub content_date: Option<String>, pub summary: String, pub confidence: f64, pub should_rename: bool, pub suggested_filename: String,
+    pub sensitive_boxes: Vec<SensitiveBox>, pub ocr_text: String, pub amount_cents: Option<i64>, pub invoice_no: Option<String>,
 }
 impl CaptureAnalysisResult {
     pub fn to_json(&self) -> String {
+        let boxes = self.sensitive_boxes.iter().map(SensitiveBox::to_json).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"ok\":true,\"category\":{},\"display_title\":{},\"content_date\":{},\"app_name\":{},\"window_title\":{},\"summary\":{},\"confidence\":{},\"should_rename\":{},\"suggested_filename\":{}}}",
+            "{{\"ok\":true,\"category\":{},\"display_title\":{},\"content_date\":{},\"app_name\":{},\"window_title\":{},\"summary\":{},\"confidence\":{},\"should_rename\":{},\"suggested_filename\":{},\"sensitive_boxes\":[{boxes}],\"ocr_text\":{},\"amount_cents\":{},\"invoice_no\":{}}}",
             json_str(&self.category), json_str(&self.display_title), json_opt_str(self.content_date.as_deref()),
             json_opt_str(self.app_name.as_deref()), json_opt_str(self.window_title.as_deref()),
             json_str(&self.summary), json_f64(self.confidence), self.should_rename, json_str(&self.suggested_filename),
+            json_str(&self.ocr_text), json_opt_i64(self.amount_cents), json_opt_str(self.invoice_no.as_deref()),
         )
     }
 }
@@ -190,16 +218,36 @@ pub fn build_logical_rows(blocks: &[OcrTextBlock]) -> Vec<LogicalRow> {
             groups.push(vec![b]);
         }
     }
-    let mut rows: Vec<LogicalRow> = groups.into_iter().map(|mut g| {
+    let mut rows: Vec<LogicalRow> = Vec::new();
+    for mut g in groups {
         g.sort_by(|a, b| a.x.total_cmp(&b.x));
-        let n = g.len() as f64;
-        LogicalRow {
-            text: g.iter().map(|b| b.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
-            mid_y: g.iter().map(OcrTextBlock::mid_y).sum::<f64>() / n,
-            max_height: g.iter().map(|b| b.h).fold(0.0_f64, f64::max),
-            avg_confidence: g.iter().map(|b| b.confidence).sum::<f64>() / n,
+        let mut sub_groups: Vec<Vec<OcrTextBlock>> = Vec::new();
+        for b in g {
+            let split = sub_groups
+                .last()
+                .and_then(|sg| sg.last())
+                .is_some_and(|prev| {
+                    let gap = b.x - (prev.x + prev.w);
+                    prev.w > 0.0 && gap > prev.h.max(b.h) * 2.2
+                });
+            if split {
+                sub_groups.push(vec![b]);
+            } else if let Some(last) = sub_groups.last_mut() {
+                last.push(b);
+            } else {
+                sub_groups.push(vec![b]);
+            }
         }
-    }).collect();
+        for sg in sub_groups {
+            let n = sg.len() as f64;
+            rows.push(LogicalRow {
+                text: sg.iter().map(|b| b.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
+                mid_y: sg.iter().map(OcrTextBlock::mid_y).sum::<f64>() / n,
+                max_height: sg.iter().map(|b| b.h).fold(0.0_f64, f64::max),
+                avg_confidence: sg.iter().map(|b| b.confidence).sum::<f64>() / n,
+            });
+        }
+    }
     rows.sort_by(|a, b| b.mid_y.total_cmp(&a.mid_y));
     rows
 }
@@ -730,6 +778,500 @@ fn extract_amount_text(text: &str, prefer: &[&str]) -> Option<String> {
     best.map(|(v, _)| v)
 }
 
+fn extract_amount_cents(text: &str, category: &str) -> Option<i64> {
+    let triggered = matches!(category, "发票" | "付款" | "账单" | "订单")
+        || ["价税合计", "实付", "合计", "应付", "总计", "金额", "¥", "￥"].iter().any(|k| text.contains(k));
+    if !triggered { return None; }
+    const PREFER: &[&str] = &["价税合计", "小写", "实付款", "实付金额", "实付", "支付金额", "付款金额", "应付", "总计", "合计", "总额", "订单金额", "金额"];
+    let mut best: Option<(i64, i32)> = None;
+    for line in text.lines() {
+        let has_cur = line.contains('¥') || line.contains('￥') || line.contains('元') || line.contains("RMB");
+        let kw_score = PREFER.iter().enumerate().filter(|(_, k)| line.contains(*k)).map(|(i, _)| 60 - i as i32 * 4).max().unwrap_or(0);
+        if !has_cur && kw_score == 0 { continue; }
+        let c: Vec<char> = line.chars().collect();
+        let (n, mut i) = (c.len(), 0);
+        while i < n {
+            let (mut sym, mut p) = (false, i);
+            if matches!(c[p], '¥' | '￥') { sym = true; p = skip_ws(&c, p + 1); }
+            else if p + 3 <= n && c[p..p + 3] == ['人', '民', '币'] { sym = true; p = skip_ws(&c, p + 3); }
+            else if c[p] == '-' { p = skip_ws(&c, p + 1); }
+            if p >= n || !c[p].is_ascii_digit() || (p == i && i > 0 && c[i - 1].is_ascii_digit()) { i += 1; continue; }
+            let (mut int_str, mut ints) = (String::new(), 0);
+            while p < n && (c[p].is_ascii_digit() || c[p] == ',') {
+                if c[p].is_ascii_digit() { int_str.push(c[p]); ints += 1; }
+                p += 1;
+            }
+            if ints == 0 || ints > 10 { i += 1; continue; }
+            let mut has_dec = false;
+            let mut dec_cents: i64 = 0;
+            if p + 1 < n && c[p] == '.' && c[p + 1].is_ascii_digit() {
+                has_dec = true; p += 1;
+                let mut dec_digits = [b'0'; 2];
+                let mut dec_len = 0;
+                while p < n && c[p].is_ascii_digit() && dec_len < 2 {
+                    dec_digits[dec_len] = c[p] as u8;
+                    dec_len += 1; p += 1;
+                }
+                if c.get(p).is_some_and(|ch| ch.is_ascii_digit()) { i = p; continue; }
+                dec_cents = ((dec_digits[0] - b'0') as i64) * 10 + ((dec_digits[1] - b'0') as i64);
+            }
+            let lk = skip_ws(&c, p);
+            if c.get(lk) == Some(&'元') { sym = true; p = lk + 1; }
+            if let Ok(yuan) = int_str.parse::<i64>() {
+                let cents = yuan.saturating_mul(100).saturating_add(dec_cents);
+                if cents > 0 && yuan < 10_000_000 && (sym || has_dec || !(1990..=2100).contains(&yuan)) {
+                    let score = kw_score + if sym { 30 } else { 0 } + if has_dec { 10 } else { 0 };
+                    if best.as_ref().is_none_or(|(_, s)| score > *s) { best = Some((cents, score)); }
+                }
+            }
+            i = p;
+        }
+    }
+    best.map(|(v, _)| v)
+}
+
+fn extract_invoice_no(rows: &[LogicalRow]) -> Option<String> {
+    const KWS: &[&str] = &["发票号码", "发票号", "票号", "交易单号", "商户单号"];
+    for kw in KWS {
+        for row in rows {
+            let mut from = 0;
+            while let Some(rel) = row.text[from..].find(kw) {
+                let abs = from + rel + kw.len();
+                let tail: Vec<char> = row.text[abs..].chars().collect();
+                let mut p = 0;
+                while p < tail.len() && (tail[p].is_whitespace() || matches!(tail[p], ':' | '：' | '#' | 'N' | 'o' | '.')) {
+                    if matches!(tail[p], 'N' | 'o') && tail.get(p + 1) != Some(&'.') && tail.get(p + 1) != Some(&':') { break; }
+                    p += 1;
+                }
+                let start = p;
+                while p < tail.len() && tail[p].is_ascii_alphanumeric() { p += 1; }
+                let len = p - start;
+                if (8..=24).contains(&len) {
+                    let digits = tail[start..p].iter().filter(|c| c.is_ascii_digit()).count();
+                    if digits >= 4 {
+                        return Some(tail[start..p].iter().collect());
+                    }
+                }
+                from = abs;
+            }
+        }
+    }
+    None
+}
+
+// MARK: - 敏感信息子串级坐标检测
+
+struct SensitiveCand {
+    kind: &'static str,
+    label: &'static str,
+    masked_preview: String,
+    priority: u8,
+    cs: usize,
+    ce: usize,
+}
+
+fn char_display_width(ch: char) -> f64 {
+    if ch.is_ascii() { 1.0 } else { 2.0 }
+}
+
+fn mask_edges(s: &str, head: usize, tail: usize) -> String {
+    let ch: Vec<char> = s.chars().collect();
+    if ch.len() <= head + tail { return "****".into(); }
+    let h: String = ch[..head].iter().collect();
+    let t: String = ch[ch.len() - tail..].iter().collect();
+    format!("{h}****{t}")
+}
+
+fn luhn_valid(digits: &[u8]) -> bool {
+    if !(16..=19).contains(&digits.len()) { return false; }
+    let mut sum = 0u32;
+    let mut dbl = false;
+    for &d in digits.iter().rev() {
+        let mut v = d as u32;
+        if dbl { v *= 2; if v > 9 { v -= 9; } }
+        sum += v;
+        dbl = !dbl;
+    }
+    sum % 10 == 0
+}
+
+fn same_line_context(blocks: &[OcrTextBlock], idx: usize) -> String {
+    let target = &blocks[idx];
+    let mut same: Vec<&OcrTextBlock> = blocks.iter().filter(|b| {
+        (b.mid_y() - target.mid_y()).abs() <= 0.018_f64.max(b.h.max(target.h) * 0.55)
+    }).collect();
+    same.sort_by(|a, b| a.x.total_cmp(&b.x));
+    same.into_iter().map(|b| b.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn scan_block_sensitive(text: &str, line_ctx: &str) -> Vec<SensitiveCand> {
+    let c: Vec<char> = text.chars().collect();
+    let n = c.len();
+    let mut cands: Vec<SensitiveCand> = Vec::new();
+    let has_tax_kw = ["税号", "识别号", "纳税人", "信用代码"].iter().any(|k| line_ctx.contains(k));
+    let has_order_kw = ["订单号", "交易单号", "商户单号", "流水号", "订单编号"].iter().any(|k| line_ctx.contains(k));
+
+    // 1. API Key
+    let mut i = 0;
+    while i < n {
+        let prev_alnum = i > 0 && (c[i - 1].is_ascii_alphanumeric() || c[i - 1] == '_');
+        if !prev_alnum {
+            let slice: String = c[i..].iter().take(16).collect();
+            // Bearer <token>
+            if slice.starts_with("Bearer ") {
+                let mut p = i + 7;
+                while p < n && c[p] == ' ' { p += 1; }
+                let ts = p;
+                while p < n && (c[p].is_ascii_alphanumeric() || matches!(c[p], '.' | '_' | '~' | '+' | '/' | '-' | '=')) { p += 1; }
+                if p - ts >= 12 {
+                    let raw: String = c[ts..p].iter().collect();
+                    cands.push(SensitiveCand {
+                        kind: "api_key", label: "API密钥", masked_preview: format!("Bearer {}", mask_edges(&raw, 4, 4)),
+                        priority: 95, cs: i, ce: p,
+                    });
+                    i = p; continue;
+                }
+            }
+            let prefix_min = if slice.starts_with("github_pat_") { Some((11, 16)) }
+                else if slice.starts_with("sk-proj-") || slice.starts_with("sk-live-") { Some((8, 12)) }
+                else if slice.starts_with("sk-ant-") { Some((7, 12)) }
+                else if slice.starts_with("xoxb-") { Some((5, 12)) }
+                else if slice.starts_with("ghp_") || slice.starts_with("gho_") { Some((4, 16)) }
+                else if slice.starts_with("AIza") { Some((4, 20)) }
+                else if slice.starts_with("sk-") { Some((3, 16)) }
+                else { None };
+            if let Some((plen, min_rest)) = prefix_min {
+                let mut p = i + plen;
+                while p < n && (c[p].is_ascii_alphanumeric() || matches!(c[p], '_' | '-')) { p += 1; }
+                if p - (i + plen) >= min_rest {
+                    let raw: String = c[i..p].iter().collect();
+                    cands.push(SensitiveCand {
+                        kind: "api_key", label: "API密钥", masked_preview: mask_edges(&raw, plen.min(8), 4),
+                        priority: 95, cs: i, ce: p,
+                    });
+                    i = p; continue;
+                }
+            }
+            if slice.starts_with("AKIA") && i + 20 <= n
+                && c[i + 4..i + 20].iter().all(|ch| ch.is_ascii_digit() || ('A'..='Z').contains(ch))
+                && !c.get(i + 20).is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            {
+                let raw: String = c[i..i + 20].iter().collect();
+                cands.push(SensitiveCand {
+                    kind: "api_key", label: "API密钥", masked_preview: mask_edges(&raw, 4, 4),
+                    priority: 95, cs: i, ce: i + 20,
+                });
+                i += 20; continue;
+            }
+        }
+        i += 1;
+    }
+
+    // 2. 身份证号 (18 位)
+    for i in 0..n {
+        if i + 18 > n { break; }
+        let prev_bad = i > 0 && c[i - 1].is_ascii_alphanumeric();
+        let next_bad = c.get(i + 18).is_some_and(|ch| ch.is_ascii_alphanumeric());
+        if prev_bad || next_bad { continue; }
+        let s = &c[i..i + 18];
+        let body_digits = s[..17].iter().all(|ch| ch.is_ascii_digit());
+        let last_ok = s[17].is_ascii_digit() || matches!(s[17], 'X' | 'x');
+        if body_digits && last_ok {
+            let y: i32 = s[6..10].iter().collect::<String>().parse().unwrap_or(0);
+            let mo: u32 = s[10..12].iter().collect::<String>().parse().unwrap_or(0);
+            let d: u32 = s[12..14].iter().collect::<String>().parse().unwrap_or(0);
+            if (1900..=2099).contains(&y) && is_valid_calendar_date(y, mo, d) {
+                let raw: String = s.iter().collect();
+                cands.push(SensitiveCand {
+                    kind: "id_card", label: "身份证号", masked_preview: format!("{}********{}", &raw[..6], &raw[14..]),
+                    priority: 90, cs: i, ce: i + 18,
+                });
+            }
+        }
+    }
+
+    // 3. 银行卡号 (16-19 位，支持每 4 位空格分隔 + Luhn)
+    let mut i = 0;
+    while i < n {
+        if !c[i].is_ascii_digit() || (i > 0 && c[i - 1].is_ascii_alphanumeric()) { i += 1; continue; }
+        let mut p = i;
+        let mut digits = Vec::<u8>::new();
+        while p < n && digits.len() <= 20 {
+            if c[p].is_ascii_digit() {
+                digits.push((c[p] as u8) - b'0');
+                p += 1;
+            } else if c[p] == ' ' && digits.len() % 4 == 0 && digits.len() < 19 && c.get(p + 1).is_some_and(|ch| ch.is_ascii_digit()) {
+                p += 1;
+            } else { break; }
+        }
+        let next_bad = c.get(p).is_some_and(|ch| ch.is_ascii_alphanumeric());
+        if !next_bad && (16..=19).contains(&digits.len()) && luhn_valid(&digits) {
+            let dstr: String = digits.iter().map(|d| (b'0' + *d) as char).collect();
+            cands.push(SensitiveCand {
+                kind: "bank_card", label: "银行卡号",
+                masked_preview: format!("{} **** **** {}", &dstr[..4], &dstr[dstr.len() - 4..]),
+                priority: 85, cs: i, ce: p,
+            });
+            i = p; continue;
+        }
+        i += 1;
+    }
+
+    // 4. 手机号 (1[3-9]\d{9}，支持空格或 -，排除 12 位以上纯数字)
+    for i in 0..n {
+        if c[i] != '1' || i > 0 && (c[i - 1].is_ascii_digit() || c[i - 1] == '.') { continue; }
+        if !c.get(i + 1).is_some_and(|ch| ('3'..='9').contains(ch)) { continue; }
+        let mut p = i;
+        let mut digits = String::new();
+        while p < n && digits.len() < 11 {
+            if c[p].is_ascii_digit() {
+                digits.push(c[p]);
+                p += 1;
+            } else if matches!(c[p], ' ' | '-') && !digits.is_empty() && c.get(p + 1).is_some_and(|ch| ch.is_ascii_digit()) {
+                p += 1;
+            } else { break; }
+        }
+        if digits.len() == 11 && !c.get(p).is_some_and(|ch| ch.is_ascii_digit()) {
+            cands.push(SensitiveCand {
+                kind: "phone", label: "手机号",
+                masked_preview: format!("{}****{}", &digits[..3], &digits[7..]),
+                priority: 80, cs: i, ce: p,
+            });
+        }
+    }
+
+    // 5. 纳税人识别号 (同行含税号关键词，15/18/20 位大写字母+数字)
+    if has_tax_kw {
+        let mut i = 0;
+        while i < n {
+            let is_alnum_up = |ch: char| ch.is_ascii_digit() || ('A'..='Z').contains(&ch);
+            if is_alnum_up(c[i]) && !(i > 0 && c[i - 1].is_ascii_alphanumeric()) {
+                let mut p = i;
+                while p < n && is_alnum_up(c[p]) { p += 1; }
+                let len = p - i;
+                let next_bad = c.get(p).is_some_and(|ch| ch.is_ascii_alphanumeric());
+                if !next_bad && matches!(len, 15 | 18 | 20) {
+                    let dig_cnt = c[i..p].iter().filter(|ch| ch.is_ascii_digit()).count();
+                    if dig_cnt >= 6 {
+                        let raw: String = c[i..p].iter().collect();
+                        cands.push(SensitiveCand {
+                            kind: "tax_id", label: "纳税人识别号", masked_preview: mask_edges(&raw, 4, 4),
+                            priority: 75, cs: i, ce: p,
+                        });
+                    }
+                }
+                i = p; continue;
+            }
+            i += 1;
+        }
+    }
+
+    // 6. 密码凭据 secret（仅标值区间，保留键名）
+    const SECRET_EN_KWS: &[&str] = &["PASSWORD", "ACCESS_KEY", "API_KEY", "SECRET", "TOKEN"];
+    const SECRET_ZH_KWS: &[&str] = &["密码区", "密码"];
+    for i in 0..n {
+        let mut kw_end = None;
+        let prev_word = i > 0 && (c[i - 1].is_ascii_alphanumeric() || c[i - 1] == '_');
+        if !prev_word {
+            let upper: String = c[i..].iter().take(12).collect::<String>().to_ascii_uppercase();
+            for kw in SECRET_EN_KWS {
+                if upper.starts_with(kw) {
+                    let e = i + kw.len();
+                    if !c.get(e).is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+                        kw_end = Some(e); break;
+                    }
+                }
+            }
+        }
+        if kw_end.is_none() {
+            let tail: String = c[i..].iter().take(4).collect();
+            for kw in SECRET_ZH_KWS {
+                if tail.starts_with(kw) {
+                    kw_end = Some(i + kw.chars().count()); break;
+                }
+            }
+        }
+        if let Some(mut p) = kw_end {
+            while p < n && matches!(c[p], ' ' | '\t') { p += 1; }
+            if c.get(p).is_some_and(|ch| matches!(ch, '=' | ':' | '：')) {
+                p += 1;
+                while p < n && matches!(c[p], ' ' | '\t') { p += 1; }
+                if p < n {
+                    let (vs, ve) = if matches!(c[p], '"' | '\'') {
+                        let q = c[p];
+                        let s = p + 1;
+                        let mut e = s;
+                        while e < n && c[e] != q { e += 1; }
+                        (s, e)
+                    } else {
+                        let s = p;
+                        let mut e = s;
+                        while e < n && !c[e].is_whitespace() && !matches!(c[e], ',' | ';' | '"' | '\'' | ')' | '）') { e += 1; }
+                        (s, e)
+                    };
+                    if ve > vs && ve - vs >= 6 {
+                        let val: String = c[vs..ve].iter().collect();
+                        cands.push(SensitiveCand {
+                            kind: "secret", label: "密码凭据", masked_preview: mask_edges(&val, 2, 2),
+                            priority: 70, cs: vs, ce: ve,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. 内网 IP
+    let mut i = 0;
+    while i < n {
+        if c[i].is_ascii_digit() && !(i > 0 && (c[i - 1].is_ascii_digit() || c[i - 1] == '.')) {
+            let mut pos = i;
+            let mut octs = [0u32; 4];
+            let mut ok = true;
+            for (seg, slot) in octs.iter_mut().enumerate() {
+                if let Some(e) = scan_digits(&c, pos).filter(|&e| (1..=3).contains(&(e - pos))) {
+                    if let Some(v) = parse_u32(&c, pos, e).filter(|&v| v <= 255) {
+                        *slot = v; pos = e;
+                        if seg < 3 { if c.get(pos) == Some(&'.') { pos += 1; } else { ok = false; break; } }
+                    } else { ok = false; break; }
+                } else { ok = false; break; }
+            }
+            if ok && !c.get(pos).is_some_and(|ch| ch.is_ascii_digit() || *ch == '.') {
+                let is_priv = octs[0] == 10
+                    || (octs[0] == 172 && (16..=31).contains(&octs[1]))
+                    || (octs[0] == 192 && octs[1] == 168);
+                if is_priv {
+                    cands.push(SensitiveCand {
+                        kind: "private_ip", label: "内网IP",
+                        masked_preview: format!("{}.{}.*.*", octs[0], octs[1]),
+                        priority: 65, cs: i, ce: pos,
+                    });
+                    i = pos; continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    // 8. 邮箱
+    for (at, &ch) in c.iter().enumerate() {
+        if ch != '@' || at == 0 || at + 3 >= n { continue; }
+        let mut ls = at;
+        while ls > 0 && (c[ls - 1].is_ascii_alphanumeric() || matches!(c[ls - 1], '.' | '_' | '%' | '+' | '-')) { ls -= 1; }
+        while ls < at && c[ls] == '.' { ls += 1; }
+        let mut re = at + 1;
+        while re < n && (c[re].is_ascii_alphanumeric() || matches!(c[re], '.' | '-')) { re += 1; }
+        while re > at + 1 && c[re - 1] == '.' { re -= 1; }
+        if ls < at && re > at + 3 {
+            let local: String = c[ls..at].iter().collect();
+            let domain: String = c[at + 1..re].iter().collect();
+            let valid_domain = domain.rsplit_once('.').is_some_and(|(host, tld)| {
+                !host.is_empty() && !host.starts_with('.') && !host.ends_with('.')
+                    && (2..=12).contains(&tld.len()) && tld.chars().all(|tc| tc.is_ascii_alphabetic())
+            });
+            if valid_domain {
+                let first = local.chars().next().unwrap_or('*');
+                cands.push(SensitiveCand {
+                    kind: "email", label: "邮箱",
+                    masked_preview: format!("{first}***@{domain}"),
+                    priority: 60, cs: ls, ce: re,
+                });
+            }
+        }
+    }
+
+    // 9. 长订单/交易号 (同行含订单/流水关键词，14-32 位字母数字)
+    if has_order_kw {
+        let mut i = 0;
+        while i < n {
+            if c[i].is_ascii_alphanumeric() && !(i > 0 && c[i - 1].is_ascii_alphanumeric()) {
+                let mut p = i;
+                while p < n && c[p].is_ascii_alphanumeric() { p += 1; }
+                let len = p - i;
+                if (14..=32).contains(&len) {
+                    let dig_cnt = c[i..p].iter().filter(|ch| ch.is_ascii_digit()).count();
+                    if dig_cnt >= 6 {
+                        let raw: String = c[i..p].iter().collect();
+                        cands.push(SensitiveCand {
+                            kind: "order_no", label: "订单/交易号", masked_preview: mask_edges(&raw, 4, 4),
+                            priority: 50, cs: i, ce: p,
+                        });
+                    }
+                }
+                i = p; continue;
+            }
+            i += 1;
+        }
+    }
+
+    // 块内去重：按优先级降序、匹配长度降序，若子串高度重合则丢弃低优先者
+    cands.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| (b.ce - b.cs).cmp(&(a.ce - a.cs))));
+    let mut kept: Vec<SensitiveCand> = Vec::new();
+    for cand in cands {
+        let dup = kept.iter().any(|k| {
+            let inter = cand.ce.min(k.ce).saturating_sub(cand.cs.max(k.cs));
+            let min_len = (cand.ce - cand.cs).min(k.ce - k.cs).max(1);
+            inter * 2 >= min_len
+        });
+        if !dup { kept.push(cand); }
+    }
+    kept
+}
+
+fn interpolate_sensitive_box(block: &OcrTextBlock, cand: SensitiveCand) -> SensitiveBox {
+    let chars: Vec<char> = block.text.chars().collect();
+    let total_w: f64 = chars.iter().copied().map(char_display_width).sum();
+    let (x, w) = if block.w > 0.0 && total_w > 0.0 {
+        let prefix_w: f64 = chars[..cand.cs.min(chars.len())].iter().copied().map(char_display_width).sum();
+        let match_w: f64 = chars[cand.cs.min(chars.len())..cand.ce.min(chars.len())].iter().copied().map(char_display_width).sum();
+        let x0 = (block.x + block.w * (prefix_w / total_w) - 0.004).clamp(0.0, 1.0);
+        let x1 = (block.x + block.w * ((prefix_w + match_w) / total_w) + 0.004).clamp(0.0, 1.0);
+        (x0, (x1 - x0).max(0.004).min(1.0 - x0))
+    } else {
+        let x0 = block.x.clamp(0.0, 1.0);
+        (x0, block.w.max(0.0).clamp(0.0, 1.0 - x0))
+    };
+    let y = block.y.clamp(0.0, 1.0);
+    let h = block.h.clamp(0.0, 1.0 - y);
+    SensitiveBox {
+        kind: cand.kind.into(),
+        label: cand.label.into(),
+        masked_preview: cand.masked_preview,
+        x, y, w, h,
+    }
+}
+
+fn boxes_overlap_heavily(a: &SensitiveBox, b: &SensitiveBox) -> bool {
+    let ix = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let iy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    if ix <= 0.0 || iy <= 0.0 { return false; }
+    let inter = ix * iy;
+    let min_area = (a.w * a.h).min(b.w * b.h);
+    let union = a.w * a.h + b.w * b.h - inter;
+    (min_area > 0.0 && inter / min_area > 0.7) || (union > 0.0 && inter / union > 0.6)
+}
+
+pub fn detect_sensitive_boxes(blocks: &[OcrTextBlock]) -> Vec<SensitiveBox> {
+    let mut all: Vec<(u8, SensitiveBox)> = Vec::new();
+    for (idx, b) in blocks.iter().enumerate() {
+        if b.text.trim().is_empty() { continue; }
+        let line_ctx = same_line_context(blocks, idx);
+        for cand in scan_block_sensitive(&b.text, &line_ctx) {
+            let pri = cand.priority;
+            all.push((pri, interpolate_sensitive_box(b, cand)));
+        }
+    }
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut result: Vec<SensitiveBox> = Vec::new();
+    for (_, bx) in all {
+        if !result.iter().any(|existing| boxes_overlap_heavily(existing, &bx)) {
+            result.push(bx);
+        }
+    }
+    result.sort_by(|a, b| b.y.total_cmp(&a.y).then_with(|| a.x.total_cmp(&b.x)));
+    result
+}
+
 fn contains_word_ascii(hay: &str, needle: &str, allow_underscore: bool) -> bool {
     let mut s = 0;
     let is_w = |ch: char| ch.is_ascii_alphanumeric() || (allow_underscore && ch == '_');
@@ -904,6 +1446,17 @@ struct SingleFrameInput<'a> {
     spoken: Option<&'a str>, orig: &'a str, style: CaptureNamingStyle,
 }
 
+fn build_ocr_text(rows: &[LogicalRow]) -> String {
+    rows.iter()
+        .map(|r| r.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(2400)
+        .collect()
+}
+
 fn analyze_single_frame(inp: &SingleFrameInput<'_>) -> CaptureAnalysisResult {
     let note = clean_spoken_note(inp.spoken);
     let content: Vec<OcrTextBlock> = inp.blocks.iter().filter(|b| !is_system_chrome_block(b)).cloned().collect();
@@ -914,6 +1467,10 @@ fn analyze_single_frame(inp: &SingleFrameInput<'_>) -> CaptureAnalysisResult {
     let summary_text: String = if !sum_lines.is_empty() { sum_lines.join(" | ").chars().take(80).collect() } else { note.clone().unwrap_or_default() };
     let scene = classify_and_extract_title(&rows, &meaningful, inp.barcodes, inp.has_qr, inp.kind, inp.ctx);
     let (app_name, window_title) = (inp.ctx.and_then(|c| c.app_name.clone()), inp.ctx.and_then(|c| c.window_title.clone()));
+    let ocr_text = build_ocr_text(&rows);
+    let sensitive_boxes = detect_sensitive_boxes(inp.blocks);
+    let amount_cents = extract_amount_cents(&ocr_text, &scene.category);
+    let invoice_no = extract_invoice_no(&rows);
 
     if let Some(note_title) = note.filter(|s| !s.is_empty()) {
         let conf = scene.confidence.max(0.88);
@@ -921,13 +1478,18 @@ fn analyze_single_frame(inp: &SingleFrameInput<'_>) -> CaptureAnalysisResult {
         return CaptureAnalysisResult {
             summary: if summary_text.is_empty() { note_title.clone() } else { summary_text },
             display_title: note_title, category: scene.category, app_name, window_title, content_date, confidence: conf, should_rename: sr, suggested_filename: sf,
+            sensitive_boxes, ocr_text, amount_cents, invoice_no,
         };
     }
 
     let eff_chars: usize = meaningful.iter().map(|r| r.text.chars().count()).sum();
     if scene.confidence < RENAME_CONFIDENCE_THRESHOLD && eff_chars < 4 && inp.stddev.is_some_and(|s| s < 5.5) {
         let orig = Path::new(inp.orig).file_name().and_then(|s| s.to_str()).unwrap_or(inp.orig).into();
-        return CaptureAnalysisResult { display_title: String::new(), category: inp.kind.default_category().into(), app_name, window_title, content_date, summary: String::new(), confidence: 0.08, should_rename: false, suggested_filename: orig };
+        return CaptureAnalysisResult {
+            display_title: String::new(), category: inp.kind.default_category().into(), app_name, window_title, content_date,
+            summary: String::new(), confidence: 0.08, should_rename: false, suggested_filename: orig,
+            sensitive_boxes, ocr_text, amount_cents: None, invoice_no: None,
+        };
     }
 
     let title = if scene.confidence >= RENAME_CONFIDENCE_THRESHOLD { scene.title.clone() } else { String::new() };
@@ -936,6 +1498,7 @@ fn analyze_single_frame(inp: &SingleFrameInput<'_>) -> CaptureAnalysisResult {
         display_title: title, category: scene.category, app_name, window_title, content_date,
         summary: if summary_text.is_empty() { scene.title } else { summary_text },
         confidence: scene.confidence, should_rename: sr, suggested_filename: sf,
+        sensitive_boxes, ocr_text, amount_cents, invoice_no,
     }
 }
 
@@ -998,7 +1561,10 @@ pub fn analyze_video_frames_json(input_json: &str) -> Result<String, String> {
     let frames = root.get("frames").and_then(JsonValue::as_array).ok_or("视频分析输入缺少 frames 数组")?;
 
     let (mut cat_sc, mut title_sc, mut date_sc) = (BTreeMap::<String, f64>::new(), BTreeMap::<String, f64>::new(), BTreeMap::<String, f64>::new());
+    let (mut amt_sc, mut inv_sc) = (BTreeMap::<i64, f64>::new(), BTreeMap::<String, f64>::new());
     let (mut best_sum, mut max_conf) = (String::new(), 0.0_f64);
+    let (mut ocr_lines, mut seen_lines) = (Vec::<String>::new(), BTreeSet::<String>::new());
+    let (mut sens_boxes, mut seen_sens) = (Vec::<SensitiveBox>::new(), BTreeSet::<(String, String)>::new());
 
     for f in frames {
         let w = f.get("weight").and_then(JsonValue::as_f64).unwrap_or(1.0).max(1.0);
@@ -1013,7 +1579,18 @@ pub fn analyze_video_frames_json(input_json: &str) -> Result<String, String> {
         *cat_sc.entry(r.category).or_insert(0.0) += cw;
         if !r.display_title.is_empty() && r.confidence >= RENAME_CONFIDENCE_THRESHOLD { *title_sc.entry(r.display_title).or_insert(0.0) += w * r.confidence; }
         if let Some(d) = r.content_date.filter(|s| !s.is_empty()) { *date_sc.entry(d).or_insert(0.0) += w; }
+        if let Some(cents) = r.amount_cents { *amt_sc.entry(cents).or_insert(0.0) += w; }
+        if let Some(inv) = r.invoice_no.filter(|s| !s.is_empty()) { *inv_sc.entry(inv).or_insert(0.0) += w; }
         if (best_sum.is_empty() && !r.summary.is_empty()) || (r.summary.chars().count() > best_sum.chars().count() && r.confidence >= 0.5) { best_sum = r.summary; }
+        for line in r.ocr_text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if seen_lines.insert(line.to_string()) { ocr_lines.push(line.to_string()); }
+        }
+        for bx in r.sensitive_boxes {
+            let key = (bx.kind.clone(), bx.masked_preview.clone());
+            if seen_sens.insert(key) && !sens_boxes.iter().any(|e| boxes_overlap_heavily(e, &bx)) {
+                sens_boxes.push(bx);
+            }
+        }
     }
 
     let top = |m: &BTreeMap<String, f64>| m.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| k.clone());
@@ -1021,6 +1598,11 @@ pub fn analyze_video_frames_json(input_json: &str) -> Result<String, String> {
     if cat == "截屏" { cat = kind.default_category().into(); }
     let mut title = top(&title_sc).unwrap_or_default();
     let date = top(&date_sc);
+    let amount_cents = amt_sc.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| *k);
+    let invoice_no = top(&inv_sc);
+    let ocr_text: String = ocr_lines.join("\n").chars().take(2400).collect();
+    sens_boxes.sort_by(|a, b| b.y.total_cmp(&a.y).then_with(|| a.x.total_cmp(&b.x)));
+
     if title.is_empty() {
         if let Some(c) = &ctx {
             let (a, w) = (c.app_name.as_deref().unwrap_or("").trim(), c.window_title.as_deref().unwrap_or("").trim());
@@ -1036,6 +1618,7 @@ pub fn analyze_video_frames_json(input_json: &str) -> Result<String, String> {
         display_title: title, category: cat, app_name: ctx.as_ref().and_then(|c| c.app_name.clone()),
         window_title: ctx.as_ref().and_then(|c| c.window_title.clone()), content_date: date,
         confidence: max_conf, should_rename: sr, suggested_filename: sf,
+        sensitive_boxes: sens_boxes, ocr_text, amount_cents, invoice_no,
     }.to_json())
 }
 

@@ -19,6 +19,8 @@ enum MarkupTool: String, CaseIterable, Identifiable {
     case highlight = "荧光笔"
     case text = "便签"
     case mosaic = "马赛克"
+    case blur = "模糊"
+    case blackout = "黑条"
     case none = "浏览"
     var id: String { rawValue }
     var symbol: String {
@@ -29,6 +31,8 @@ enum MarkupTool: String, CaseIterable, Identifiable {
         case .highlight: return "highlighter"
         case .text: return "text.bubble"
         case .mosaic: return "checkerboard.rectangle"
+        case .blur: return "drop.halffull"
+        case .blackout: return "rectangle.fill"
         case .none: return "cursorarrow"
         }
     }
@@ -40,6 +44,8 @@ struct ImageMarkup: Identifiable, Equatable {
     let start: CGPoint
     let end: CGPoint
     var label: String = ""
+    var isAutoSensitive: Bool = false
+    var sensitiveTag: String = ""
 }
 
 /// 按需离线口播语音识别器：停说或关窗立即释放麦克风，零后台常驻
@@ -137,9 +143,17 @@ enum AnnotationImageRenderer {
         var pix: CGImage?
         if markups.contains(where: { $0.tool == .mosaic }), let cg, let filter = CIFilter(name: "CIPixellate") {
             let ci = CIImage(cgImage: cg)
-            filter.setValue(ci, forKey: kCIInputImageKey)
+            filter.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
             filter.setValue(max(12.0, round(20.0 * s)), forKey: kCIInputScaleKey)
             if let out = filter.outputImage?.cropped(to: ci.extent) { pix = ciContext.createCGImage(out, from: ci.extent) }
+        }
+
+        var blurImg: CGImage?
+        if markups.contains(where: { $0.tool == .blur }), let cg, let filter = CIFilter(name: "CIGaussianBlur") {
+            let ci = CIImage(cgImage: cg)
+            filter.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+            filter.setValue(max(12.0, round(18.0 * s)), forKey: kCIInputRadiusKey)
+            if let out = filter.outputImage?.cropped(to: ci.extent) { blurImg = ciContext.createCGImage(out, from: ci.extent) }
         }
 
         return drawBitmap(width: Int(ceil(w)), height: Int(ceil(h))) { ctx in
@@ -147,15 +161,37 @@ enum AnnotationImageRenderer {
             let red = NSColor(srgbRed: 0.98, green: 0.24, blue: 0.27, alpha: 0.96)
             let sw = max(3.0, round(4.5 * s))
 
-            for it in markups where it.tool == .mosaic {
+            for it in markups where it.tool == .mosaic || it.tool == .blur || it.tool == .blackout {
                 let r = denormRect(it.start, it.end, w, h)
                 guard r.width >= 4 && r.height >= 4 else { continue }
-                if let pix {
-                    ctx.saveGState()
-                    NSBezierPath(roundedRect: r, xRadius: round(4 * s), yRadius: round(4 * s)).addClip()
-                    ctx.draw(pix, in: CGRect(x: 0, y: 0, width: w, height: h))
-                    ctx.restoreGState()
-                } else { NSColor.darkGray.setFill(); r.fill() }
+                let clipPath = NSBezierPath(roundedRect: r, xRadius: round(4 * s), yRadius: round(4 * s))
+                switch it.tool {
+                case .mosaic:
+                    if let pix {
+                        ctx.saveGState()
+                        clipPath.addClip()
+                        ctx.draw(pix, in: CGRect(x: 0, y: 0, width: w, height: h))
+                        ctx.restoreGState()
+                    } else {
+                        NSColor.darkGray.setFill()
+                        clipPath.fill()
+                    }
+                case .blur:
+                    if let blurImg {
+                        ctx.saveGState()
+                        clipPath.addClip()
+                        ctx.draw(blurImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                        ctx.restoreGState()
+                    } else {
+                        NSColor(srgbRed: 0.20, green: 0.22, blue: 0.26, alpha: 0.92).setFill()
+                        clipPath.fill()
+                    }
+                case .blackout:
+                    NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).setFill()
+                    clipPath.fill()
+                default:
+                    break
+                }
             }
 
             for it in markups where it.tool == .highlight {
@@ -197,7 +233,7 @@ enum AnnotationImageRenderer {
                                      width: ts.width + padX * 2, height: ts.height + padY * 2)
                     red.withAlphaComponent(0.92).setFill(); NSBezierPath(roundedRect: box, xRadius: round(8 * s), yRadius: round(8 * s)).fill()
                     (txt as NSString).draw(at: NSPoint(x: box.minX + padX, y: box.minY + padY), withAttributes: attrs)
-                case .mosaic, .highlight, .none: break
+                case .mosaic, .blur, .blackout, .highlight, .none: break
                 }
             }
         }
@@ -297,33 +333,41 @@ final class VoiceAnnotatorController {
     private var activeSpeech: OnDemandSpeechRecognizer?
 
     func open(imagePath: String, saveDirectory: String, deleteSourceAfterClose: Bool,
+              initialSensitiveBoxes: [SensitiveBox] = [],
               onSaved: @escaping (_ savedPath: String, _ note: String, _ shouldPin: Bool, _ addToBasket: Bool) -> Void) {
         close()
         guard let sourceImage = NSImage(contentsOfFile: imagePath) else { return }
         let speech = OnDemandSpeechRecognizer()
         activeSpeech = speech
-        let view = VoiceAnnotatorView(sourceImage: sourceImage, speech: speech, onFinish: { [weak self] style, markups, note, shouldPin, addToBasket in
-            guard let self else { return }
-            speech.stopListening()
-            let rendered = AnnotationImageRenderer.render(sourceImage: sourceImage, markups: markups, note: note, style: style)
-            if let saved = try? AnnotationImageRenderer.savePNG(image: rendered, toDirectory: saveDirectory) {
-                _ = SystemHardware.copyImageFileToPasteboard(path: saved)
-                onSaved(saved, note, shouldPin, addToBasket)
+        let view = VoiceAnnotatorView(
+            sourceImage: sourceImage,
+            imagePath: imagePath,
+            initialSensitiveBoxes: initialSensitiveBoxes,
+            speech: speech,
+            onFinish: { [weak self] style, markups, note, shouldPin, addToBasket in
+                guard let self else { return }
+                speech.stopListening()
+                let rendered = AnnotationImageRenderer.render(sourceImage: sourceImage, markups: markups, note: note, style: style)
+                if let saved = try? AnnotationImageRenderer.savePNG(image: rendered, toDirectory: saveDirectory) {
+                    _ = SystemHardware.copyImageFileToPasteboard(path: saved)
+                    onSaved(saved, note, shouldPin, addToBasket)
+                }
+                if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
+                self.close()
+            },
+            onCancel: { [weak self] in
+                speech.stopListening()
+                if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
+                self?.close()
             }
-            if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
-            self.close()
-        }, onCancel: { [weak self] in
-            speech.stopListening()
-            if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
-            self?.close()
-        })
+        )
         let win = NSWindow(contentViewController: NSHostingController(rootView: view))
         win.title = "口播与涂鸦批注 · 控台"
         win.styleMask = [.titled, .closable, .resizable]
         win.isMovableByWindowBackground = false
         win.level = .floating
-        win.minSize = NSSize(width: 640, height: 580)
-        win.setContentSize(NSSize(width: 720, height: 640)); win.center()
+        win.minSize = NSSize(width: 660, height: 600)
+        win.setContentSize(NSSize(width: 740, height: 660)); win.center()
         NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil)
         window = win
     }
@@ -332,54 +376,180 @@ final class VoiceAnnotatorController {
 }
 
 private struct VoiceAnnotatorView: View {
+    private static let redactionTools: [MarkupTool] = [.mosaic, .blur, .blackout]
+
     let sourceImage: NSImage
+    let imagePath: String
     @ObservedObject var speech: OnDemandSpeechRecognizer
     let onFinish: (AnnotationStyle, [ImageMarkup], String, Bool, Bool) -> Void
     let onCancel: () -> Void
 
     @State private var style: AnnotationStyle = .subtitleBar
     @State private var activeTool: MarkupTool = .rect
-    @State private var markups: [ImageMarkup] = []
+    @State private var autoRedactStyle: MarkupTool = .mosaic
+    @State private var markups: [ImageMarkup]
     @State private var redoStack: [ImageMarkup] = []
     @State private var draftMarkup: ImageMarkup?
     @State private var previewImage: NSImage
     @State private var stampText = "重点"
     @State private var alsoAddToBasket = false
+    @State private var isScanningSensitive = false
+    @State private var hasScannedSensitive: Bool
+    @State private var cachedSensitiveBoxes: [SensitiveBox]
 
-    init(sourceImage: NSImage, speech: OnDemandSpeechRecognizer,
+    init(sourceImage: NSImage, imagePath: String, initialSensitiveBoxes: [SensitiveBox], speech: OnDemandSpeechRecognizer,
          onFinish: @escaping (AnnotationStyle, [ImageMarkup], String, Bool, Bool) -> Void,
          onCancel: @escaping () -> Void) {
         self.sourceImage = sourceImage
+        self.imagePath = imagePath
         self.speech = speech
         self.onFinish = onFinish
         self.onCancel = onCancel
-        _previewImage = State(initialValue: sourceImage)
+        let initialMarkups = Self.makeSensitiveMarkups(from: initialSensitiveBoxes, style: .mosaic)
+        _markups = State(initialValue: initialMarkups)
+        _previewImage = State(initialValue: AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: initialMarkups))
+        _hasScannedSensitive = State(initialValue: !initialSensitiveBoxes.isEmpty)
+        _cachedSensitiveBoxes = State(initialValue: initialSensitiveBoxes)
+    }
+
+    private static func makeSensitiveMarkups(from boxes: [SensitiveBox], style: MarkupTool) -> [ImageMarkup] {
+        boxes.compactMap { box in
+            // Vision 归一化坐标 y 轴自底向上，ImageMarkup 归一化坐标 y 轴自顶向下
+            let x0 = max(0, min(1, box.x))
+            let x1 = max(0, min(1, box.x + box.w))
+            let y0 = max(0, min(1, 1.0 - (box.y + box.h)))
+            let y1 = max(0, min(1, 1.0 - box.y))
+            guard x1 - x0 > 0.002, y1 - y0 > 0.002 else { return nil }
+            return ImageMarkup(
+                tool: style,
+                start: CGPoint(x: x0, y: y0),
+                end: CGPoint(x: x1, y: y1),
+                label: box.label,
+                isAutoSensitive: true,
+                sensitiveTag: box.kind
+            )
+        }
     }
 
     private var nextStepNumber: Int { markups.filter { $0.tool == .step }.count + 1 }
+    private var autoSensitiveCount: Int { markups.filter(\.isAutoSensitive).count }
     private func rebake() { previewImage = AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: markups) }
 
-    var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 5) {
-                ForEach(MarkupTool.allCases) { tool in
-                    Button { activeTool = tool } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: tool.symbol).font(.system(size: 10.5, weight: .semibold))
-                            Text(tool.rawValue).font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundColor(activeTool == tool ? .white : .primary)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(activeTool == tool ? Color.accentColor : Color.primary.opacity(0.08))
-                        .clipShape(Capsule())
-                    }.buttonStyle(.plain)
+    private func switchAutoRedactStyle(to newStyle: MarkupTool) {
+        autoRedactStyle = newStyle
+        var changed = false
+        markups = markups.map { m in
+            guard m.isAutoSensitive, m.tool != newStyle else { return m }
+            changed = true
+            return ImageMarkup(tool: newStyle, start: m.start, end: m.end, label: m.label, isAutoSensitive: true, sensitiveTag: m.sensitiveTag)
+        }
+        if changed { rebake() }
+    }
+
+    private func triggerSmartRedaction() {
+        guard !isScanningSensitive else { return }
+        if hasScannedSensitive {
+            let fresh = Self.makeSensitiveMarkups(from: cachedSensitiveBoxes, style: autoRedactStyle)
+            if fresh.isEmpty {
+                speech.statusHint = "未检测到手机号、身份证、密钥或金额等敏感信息"
+                return
+            }
+            markups.removeAll { $0.isAutoSensitive }
+            markups.insert(contentsOf: fresh, at: 0)
+            redoStack.removeAll()
+            rebake()
+            speech.statusHint = "已自动遮罩 \(fresh.count) 处敏感信息（可切换样式或逐笔撤销）"
+            return
+        }
+
+        isScanningSensitive = true
+        speech.statusHint = "正在离线扫描敏感文本坐标…"
+        let targetURL = URL(fileURLWithPath: imagePath)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scan = CaptureAnalyzer.quickScanImage(at: targetURL)
+            DispatchQueue.main.async {
+                self.isScanningSensitive = false
+                self.hasScannedSensitive = true
+                self.cachedSensitiveBoxes = scan.sensitiveBoxes
+                let added = Self.makeSensitiveMarkups(from: scan.sensitiveBoxes, style: self.autoRedactStyle)
+                if added.isEmpty {
+                    self.speech.statusHint = "未检测到手机号、身份证、密钥或金额等敏感信息"
+                } else {
+                    self.markups.removeAll { $0.isAutoSensitive }
+                    self.markups.insert(contentsOf: added, at: 0)
+                    self.redoStack.removeAll()
+                    self.rebake()
+                    self.speech.statusHint = "已自动遮罩 \(added.count) 处敏感信息（可切换样式或逐笔撤销）"
                 }
-                Spacer()
-                Button { if let last = markups.popLast() { redoStack.append(last); rebake() } } label: { Image(systemName: "arrow.uturn.backward") }
-                    .keyboardShortcut("z", modifiers: .command).disabled(markups.isEmpty).controlSize(.small).help("撤销 (⌘Z)")
-                Button { if let next = redoStack.popLast() { markups.append(next); rebake() } } label: { Image(systemName: "arrow.uturn.forward") }
-                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(redoStack.isEmpty).controlSize(.small).help("重做 (⇧⌘Z)")
-                Button("清空") { markups.removeAll(); redoStack.removeAll(); rebake() }.disabled(markups.isEmpty).controlSize(.small)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 9) {
+            VStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    ForEach(MarkupTool.allCases) { tool in
+                        Button { activeTool = tool } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: tool.symbol).font(.system(size: 10, weight: .semibold))
+                                Text(tool.rawValue).font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundColor(activeTool == tool ? .white : .primary)
+                            .padding(.horizontal, 6.5).padding(.vertical, 4.5)
+                            .background(activeTool == tool ? Color.accentColor : Color.primary.opacity(0.08))
+                            .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 4)
+                    Button { if let last = markups.popLast() { redoStack.append(last); rebake() } } label: { Image(systemName: "arrow.uturn.backward") }
+                        .keyboardShortcut("z", modifiers: .command).disabled(markups.isEmpty).controlSize(.small).help("撤销 (⌘Z)")
+                    Button { if let next = redoStack.popLast() { markups.append(next); rebake() } } label: { Image(systemName: "arrow.uturn.forward") }
+                        .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(redoStack.isEmpty).controlSize(.small).help("重做 (⇧⌘Z)")
+                    Button("清空") { markups.removeAll(); redoStack.removeAll(); rebake() }.disabled(markups.isEmpty).controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    Button { triggerSmartRedaction() } label: {
+                        HStack(spacing: 4) {
+                            if isScanningSensitive {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "eye.slash.fill").font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text(isScanningSensitive ? "扫描中…" : "智能脱敏").font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.92))
+                        .clipShape(Capsule())
+                    }.buttonStyle(.plain).disabled(isScanningSensitive)
+
+                    HStack(spacing: 3) {
+                        Text("遮罩样式:").font(.system(size: 10.5)).foregroundColor(.secondary)
+                        ForEach(Self.redactionTools) { t in
+                            Button { switchAutoRedactStyle(to: t) } label: {
+                                Text(t.rawValue)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(autoRedactStyle == t ? .white : .primary)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(autoRedactStyle == t ? Color.secondary.opacity(0.85) : Color.primary.opacity(0.07))
+                                    .clipShape(Capsule())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+
+                    if autoSensitiveCount > 0 {
+                        Text("已自动遮罩 \(autoSensitiveCount) 处")
+                            .font(.system(size: 10.5)).foregroundColor(.orange)
+                        Button("清空脱敏层") {
+                            markups.removeAll { $0.isAutoSensitive }
+                            redoStack.removeAll { $0.isAutoSensitive }
+                            rebake()
+                        }.font(.system(size: 10.5)).controlSize(.small)
+                    }
+                    Spacer()
+                }
             }
 
             if activeTool == .text {
@@ -480,10 +650,14 @@ private struct DraftMarkupOverlay: View {
             switch markup.tool {
             case .rect: ctx.stroke(Path(roundedRect: box, cornerRadius: 4), with: .color(.red), lineWidth: 2.5)
             case .highlight: ctx.fill(Path(roundedRect: box, cornerRadius: 3), with: .color(.yellow.opacity(0.4)))
-            case .mosaic:
+            case .mosaic, .blur:
                 let p = Path(roundedRect: box, cornerRadius: 3)
-                ctx.fill(p, with: .color(.black.opacity(0.45)))
+                ctx.fill(p, with: .color(.black.opacity(markup.tool == .blur ? 0.30 : 0.45)))
                 ctx.stroke(p, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+            case .blackout:
+                let p = Path(roundedRect: box, cornerRadius: 3)
+                ctx.fill(p, with: .color(.black.opacity(0.86)))
+                ctx.stroke(p, with: .color(.white.opacity(0.45)), lineWidth: 1)
             case .arrow:
                 var l = Path(); l.move(to: p1); l.addLine(to: p2)
                 ctx.stroke(l, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))

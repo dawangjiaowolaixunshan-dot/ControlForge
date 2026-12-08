@@ -40,15 +40,86 @@ struct HistoryItem: Codable, Identifiable, Equatable {
     let id: String; let kind: String; let mode: String; let path: String
     let created_at_epoch: UInt64; let size_bytes: UInt64; let duration_secs: UInt64?
     let display_title: String?; let content_date: String?; let category: String?; let app_name: String?; let summary: String?
+    let ocr_text: String?; let amount_cents: Int64?; let invoice_no: String?; let sensitive_count: UInt32?
+    let storyboard_path: String?; let keyframe_timeline: String?
     var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
-    var searchableText: String { [fileName, display_title, category, app_name, content_date, summary].compactMap { $0 }.joined(separator: " ").lowercased() }
+    var searchableText: String {
+        [fileName, display_title, category, app_name, content_date, summary, ocr_text, invoice_no]
+            .compactMap { $0 }.joined(separator: " ").lowercased()
+    }
 }
 
 struct VideoBasketItem: Identifiable, Codable, Equatable {
     let id: String; var sourcePath: String; let kind: String; var note: String; let durationSecs: UInt64?
     var displayTitle: String? = nil; var category: String? = nil; var contentDate: String? = nil
     var capturedAt: String? = nil; var appName: String? = nil; var summary: String? = nil
+    var ocrText: String? = nil; var redactedPath: String? = nil; var storyboardPath: String? = nil; var keyframeTimeline: String? = nil
     var fileName: String { URL(fileURLWithPath: sourcePath).lastPathComponent }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case sourcePath = "source_path"
+        case kind
+        case note
+        case durationSecs = "duration_secs"
+        case displayTitle = "display_title"
+        case category
+        case contentDate = "content_date"
+        case capturedAt = "captured_at"
+        case appName = "app_name"
+        case summary
+        case ocrText = "ocr_text"
+        case redactedPath = "redacted_path"
+        case storyboardPath = "storyboard_path"
+        case keyframeTimeline = "keyframe_timeline"
+    }
+
+    init(
+        id: String, sourcePath: String, kind: String, note: String, durationSecs: UInt64?,
+        displayTitle: String? = nil, category: String? = nil, contentDate: String? = nil,
+        capturedAt: String? = nil, appName: String? = nil, summary: String? = nil,
+        ocrText: String? = nil, redactedPath: String? = nil, storyboardPath: String? = nil, keyframeTimeline: String? = nil
+    ) {
+        self.id = id; self.sourcePath = sourcePath; self.kind = kind; self.note = note; self.durationSecs = durationSecs
+        self.displayTitle = displayTitle; self.category = category; self.contentDate = contentDate
+        self.capturedAt = capturedAt; self.appName = appName; self.summary = summary
+        self.ocrText = ocrText; self.redactedPath = redactedPath; self.storyboardPath = storyboardPath; self.keyframeTimeline = keyframeTimeline
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        sourcePath = try c.decode(String.self, forKey: .sourcePath)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "screenshot"
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        durationSecs = try c.decodeIfPresent(UInt64.self, forKey: .durationSecs)
+        displayTitle = try c.decodeIfPresent(String.self, forKey: .displayTitle)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        contentDate = try c.decodeIfPresent(String.self, forKey: .contentDate)
+        capturedAt = try c.decodeIfPresent(String.self, forKey: .capturedAt)
+        appName = try c.decodeIfPresent(String.self, forKey: .appName)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        ocrText = try c.decodeIfPresent(String.self, forKey: .ocrText)
+        redactedPath = try c.decodeIfPresent(String.self, forKey: .redactedPath)
+        storyboardPath = try c.decodeIfPresent(String.self, forKey: .storyboardPath)
+        keyframeTimeline = try c.decodeIfPresent(String.self, forKey: .keyframeTimeline)
+    }
+}
+
+private struct BasketResponse: Decodable {
+    let ok: Bool
+    let count: Int?
+    let items: [VideoBasketItem]?
+}
+
+private struct SearchHistoryResponse: Decodable {
+    let ok: Bool
+    let total_indexed: Int?
+    let matched_count: Int?
+    let invoice_count: Int?
+    let total_amount_cents: Int64?
+    let duplicate_invoice_count: Int?
+    let items: [HistoryItem]?
 }
 
 struct CoreSnapshot: Codable { let ok: Bool; let recorder: RecorderSnapshot; let keep_awake: Bool; let wifi: WifiSnapshot; let dark_mode: Bool; let config: ConfigSnapshot; let history: [HistoryItem] }
@@ -83,11 +154,20 @@ final class ControlCenterStore: ObservableObject {
     @Published var videoBasket: [VideoBasketItem] = []
     @Published var pinnedCount = 0
     @Published var analyzingPaths: Set<String> = []
+    @Published var searchResults: [HistoryItem] = []
+    @Published var isSearchingMemory = false
+    @Published var totalIndexedCount = 0
+    @Published var matchedCount = 0
+    @Published var matchedInvoiceCount = 0
+    @Published var matchedTotalAmountCents: Int64 = 0
+    @Published var matchedDuplicateInvoiceCount = 0
+    @Published var basketSafeRedact = false
 
     var onStatusBarNeedUpdate: (() -> Void)?
     var onGlobalFeedback: ((String, ToastKind) -> Void)?
     var onPermissionBlocked: (() -> Void)?
     var onQuickCaptureBar: ((String) -> Void)?
+    var onQuickCaptureBarUpdate: ((String, [SensitiveBox], [DetectedQRCode]) -> Void)?
 
     private let pollQueue = DispatchQueue(label: "com.controlforge.poll", qos: .utility)
     private let shotQueue = DispatchQueue(label: "com.controlforge.screenshot", qos: .userInitiated)
@@ -103,12 +183,18 @@ final class ControlCenterStore: ObservableObject {
     private var batchOrganizer: BatchOrganizerController?
     private var recordingTracker: RecordingContextTracker?
     private var pollTimer: Timer?
+    private var isPanelVisible = false
     private var toastWork: DispatchWorkItem?
     private var badgeWork: DispatchWorkItem?
     private var pollTick = 0
     private var sampleTick = 0
+    private var searchToken: UInt64 = 0
     private let pathLock = NSLock()
     private var renamedPathMap: [String: String] = [:]
+    private var analysisCache: [String: CaptureAnalysisResult] = [:]
+    private var analysisCacheOrder: [String] = []
+    private var redactedPathCache: [String: String] = [:]
+    private var redactedCacheOrder: [String] = []
 
     func recordPathRename(from oldPath: String, to newPath: String) {
         guard !oldPath.isEmpty, !newPath.isEmpty, oldPath != newPath else { return }
@@ -126,29 +212,91 @@ final class ControlCenterStore: ObservableObject {
         return cur
     }
 
+    private func cacheAnalysis(_ res: CaptureAnalysisResult, forPaths paths: [String]) {
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        for p in paths where !p.isEmpty {
+            if analysisCache[p] == nil { analysisCacheOrder.append(p) }
+            analysisCache[p] = res
+            while analysisCacheOrder.count > 80 {
+                let oldest = analysisCacheOrder.removeFirst()
+                analysisCache.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private func cachedAnalysis(for path: String) -> CaptureAnalysisResult? {
+        let resolved = resolveCurrentPath(path)
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        return analysisCache[resolved] ?? analysisCache[path]
+    }
+
+    private func cacheRedactedPath(_ redacted: String, forPaths paths: [String]) {
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        for p in paths where !p.isEmpty {
+            if redactedPathCache[p] == nil { redactedCacheOrder.append(p) }
+            redactedPathCache[p] = redacted
+            while redactedCacheOrder.count > 80 {
+                let oldest = redactedCacheOrder.removeFirst()
+                redactedPathCache.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private func cachedRedactedPath(for path: String) -> String? {
+        let resolved = resolveCurrentPath(path)
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        if let r = redactedPathCache[resolved] ?? redactedPathCache[path], FileManager.default.fileExists(atPath: r) {
+            return r
+        }
+        return nil
+    }
+
     func revealFile(path: String) {
         SystemHardware.revealInFinder(path: resolveCurrentPath(path))
     }
 
+    func setPanelVisible(_ visible: Bool) {
+        isPanelVisible = visible
+        syncTimerState()
+    }
+
+    private func syncTimerState() {
+        let shouldPoll = isPanelVisible || isNativeSystemAudioRecording || recorder.isRecording || recorder.isStopping
+        if shouldPoll {
+            guard pollTimer == nil else { return }
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.pollTick += 1
+                if self.isNativeSystemAudioRecording || self.recorder.isRecording {
+                    self.sampleTick += 1
+                    if self.sampleTick % 5 == 0, let tr = self.recordingTracker { self.pollQueue.async { tr.sample() } }
+                } else { self.sampleTick = 0 }
+                if self.isNativeSystemAudioRecording { self.syncNativeTick(); return }
+                if self.recorder.isRecording || self.recorder.isStopping || self.pollTick % 3 == 0 { self.refreshLight() }
+            }
+        } else {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            pollTick = 0
+            sampleTick = 0
+        }
+    }
+
     init() {
         cf_init()
+        loadPersistedBasket()
         systemAudioRecorder.onUnexpectedStop = { [weak self] msg in
             guard let self else { return }
             self.isNativeSystemAudioRecording = false; self.recordingBorder.hide()
             self.recorder = RecorderSnapshot(phase: "error", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: msg, last_finished_path: self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+            self.syncTimerState()
             self.showToast(msg, kind: .error, duration: 4.5, hud: true); self.onStatusBarNeedUpdate?()
         }
         refreshAll()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.pollTick += 1
-            if self.isNativeSystemAudioRecording || self.recorder.isRecording {
-                self.sampleTick += 1
-                if self.sampleTick % 5 == 0, let tr = self.recordingTracker { self.pollQueue.async { tr.sample() } }
-            } else { self.sampleTick = 0 }
-            if self.isNativeSystemAudioRecording { self.syncNativeTick(); return }
-            if self.recorder.isRecording || self.recorder.isStopping || self.pollTick % 3 == 0 { self.refreshLight() }
-        }
     }
 
     deinit { pollTimer?.invalidate(); recordingBorder.hide(); systemAudioRecorder.forceAbort(); cf_shutdown() }
@@ -209,7 +357,8 @@ final class ControlCenterStore: ObservableObject {
         if history != hist { history = hist }
         guard !isNativeSystemAudioRecording else { return }
         let wasRec = recorder.isRecording
-        if recorder != rec { recorder = rec }
+        let changed = recorder != rec
+        if changed { recorder = rec; syncTimerState() }
         if rec.isRecording, let region = rec.region { if !wasRec { recordingBorder.show(rect: region) } } else { recordingBorder.hide() }
     }
 
@@ -325,10 +474,11 @@ final class ControlCenterStore: ObservableObject {
 
     private func openVoiceAnnotator(imagePath: String, deleteAfter: Bool, ctx: CaptureContext?) {
         let dir = config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : config.screenshot_dir
+        let initialBoxes = cachedAnalysis(for: imagePath)?.sensitiveBoxes ?? []
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.voiceAnnotator == nil { self.voiceAnnotator = VoiceAnnotatorController() }
-            self.voiceAnnotator?.open(imagePath: imagePath, saveDirectory: dir, deleteSourceAfterClose: deleteAfter) { [weak self] saved, note, pin, basket in
+            self.voiceAnnotator?.open(imagePath: imagePath, saveDirectory: dir, deleteSourceAfterClose: deleteAfter, initialSensitiveBoxes: initialBoxes) { [weak self] saved, note, pin, basket in
                 guard let self else { return }
                 if pin { self.pinImage(path: saved) }
                 if basket { self.addBasketItem(path: saved, kind: "annotated", note: note, durationSecs: nil) }
@@ -348,9 +498,10 @@ final class ControlCenterStore: ObservableObject {
     func startFullscreenRecording(dismissPanel: @escaping () -> Void) {
         guard !isRecordingTransition, ensurePerm("全屏录屏") else { return }
         let (mic, sys, clicks) = (config.record_microphone, config.record_system_audio, config.show_clicks_in_recording)
+        let displayNo = DisplayCoordinateMapper.displayNumberForMouse()
         dismissPanel(); isRecordingTransition = true
         if sys { startNativeSysAudio(mode: "fullscreen_sysaudio", region: nil, withMic: mic); return }
-        beginTrackedRustRecord(region: nil) { self.rustCall { cf_start_recording_fullscreen(mic, clicks) } }
+        beginTrackedRustRecord(region: nil) { self.rustCall { cf_start_recording_fullscreen_display(displayNo, mic, clicks) } }
     }
 
     func startRegionRecording(dismissPanel: @escaping () -> Void) {
@@ -377,7 +528,7 @@ final class ControlCenterStore: ObservableObject {
                     guard let self else { return }
                     self.isRecordingTransition = false
                     if let res = self.decode(raw, GenericActionResponse.self), !res.ok { self.recordingTracker = nil }
-                    self.handleGeneric(raw, okKind: .success, hud: true); self.refreshAll()
+                    self.handleGeneric(raw, okKind: .success, hud: true); self.refreshAll(); self.syncTimerState()
                 }
             }
         }
@@ -397,6 +548,7 @@ final class ControlCenterStore: ObservableObject {
                         self.isRecordingTransition = false; self.isNativeSystemAudioRecording = true
                         if let region { self.recordingBorder.show(rect: region) }
                         self.recorder = RecorderSnapshot(phase: "recording", mode: mode, output_path: path, pid: nil, elapsed_secs: 0, started_epoch: UInt64(Date().timeIntervalSince1970), with_mic: withMic, show_clicks: false, region: region, last_error: nil, last_finished_path: self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+                        self.syncTimerState()
                         self.showToast("已开始内录（\(preset.label)\(withMic ? " + 麦克风" : "")）", kind: .success, duration: 2.6, hud: true)
                         self.onStatusBarNeedUpdate?()
                     }
@@ -404,6 +556,7 @@ final class ControlCenterStore: ObservableObject {
                     await MainActor.run {
                         self.isRecordingTransition = false; self.isNativeSystemAudioRecording = false
                         self.recordingTracker = nil; self.recordingBorder.hide()
+                        self.syncTimerState()
                         self.showToast("启动系统内录失败：\(error.localizedDescription)", kind: .error, duration: 4.5, hud: true)
                     }
                 }
@@ -419,12 +572,14 @@ final class ControlCenterStore: ObservableObject {
 
         if isNativeSystemAudioRecording {
             recorder = RecorderSnapshot(phase: "stopping", mode: recorder.mode, output_path: recorder.output_path, pid: nil, elapsed_secs: recorder.elapsed_secs, started_epoch: recorder.started_epoch, with_mic: recorder.with_mic, show_clicks: false, region: nil, last_error: nil, last_finished_path: recorder.last_finished_path, external_capture_count: recorder.external_capture_count)
+            syncTimerState()
             onStatusBarNeedUpdate?()
             Task {
                 let out = await self.systemAudioRecorder.stop()
                 await MainActor.run {
                     self.isNativeSystemAudioRecording = false; self.isRecordingTransition = false
                     self.recorder = RecorderSnapshot(phase: "idle", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: out.path == nil ? "内录已停止，但未生成有效文件" : nil, last_finished_path: out.path ?? self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+                    self.syncTimerState()
                     if let p = out.path {
                         self.flashBadge("✓ 已存盘")
                         self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, hud: true)
@@ -452,7 +607,7 @@ final class ControlCenterStore: ObservableObject {
                         }
                     } else { self.showToast(res.message, kind: .error, duration: 4, hud: true) }
                 }
-                self.refreshAll()
+                self.refreshAll(); self.syncTimerState()
             }
         }
     }
@@ -460,13 +615,13 @@ final class ControlCenterStore: ObservableObject {
     func emergencyResetRecording() {
         recordingBorder.hide(); recordingTracker = nil; sampleTick = 0
         if isNativeSystemAudioRecording { systemAudioRecorder.forceAbort(); isNativeSystemAudioRecording = false }
-        isScreenshotRunning = false; isRecordingTransition = true
+        isScreenshotRunning = false; isRecordingTransition = true; syncTimerState()
         recQueue.async { [weak self] in
             guard let self else { return }
             let raw = self.rustCall { cf_emergency_reset_recording() }
             DispatchQueue.main.async {
                 self.isRecordingTransition = false; self.handleGeneric(raw, okKind: .warning, hud: true)
-                self.flashBadge("✓ 已复位"); self.refreshAll()
+                self.flashBadge("✓ 已复位"); self.refreshAll(); self.syncTimerState()
             }
         }
     }
@@ -516,11 +671,28 @@ final class ControlCenterStore: ObservableObject {
         }
     }
 
-    func clearHistory() { ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_clear_history() }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
+    func clearHistory() {
+        ctrlQueue.async { [weak self] in
+            let r = self?.rustCall { cf_clear_history() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.searchResults = []
+                self.totalIndexedCount = 0
+                self.matchedCount = 0
+                self.matchedInvoiceCount = 0
+                self.matchedTotalAmountCents = 0
+                self.matchedDuplicateInvoiceCount = 0
+                self.handleGeneric(r, okKind: .info, hud: false)
+                self.refreshAll()
+            }
+        }
+    }
 
     func deleteHistoryItem(path: String, deleteFile: Bool) {
         let target = resolveCurrentPath(path)
+        let beforeCount = videoBasket.count
         videoBasket.removeAll { $0.sourcePath == target || $0.sourcePath == path }
+        if videoBasket.count != beforeCount { persistBasket() }
         ctrlQueue.async { [weak self] in
             guard let self else { return }
             let raw = target.withCString { p in self.rustCall { cf_remove_history_item(p, deleteFile) } }
@@ -565,14 +737,17 @@ final class ControlCenterStore: ObservableObject {
     }
 
     private func syncBatch(_ pairs: [BatchRenamePair], _ meta: [String: CaptureAnalysisResult], undo: Bool) {
+        var basketChanged = false
         for p in pairs {
             let (from, to) = undo ? (p.newPath, p.oldPath) : (p.oldPath, p.newPath)
             recordPathRename(from: from, to: to)
             if let i = videoBasket.firstIndex(where: { $0.sourcePath == from }) {
                 videoBasket[i].sourcePath = to
                 if let res = meta[p.oldPath] { applyMeta(res, at: i) }
+                basketChanged = true
             }
         }
+        if basketChanged { persistBasket() }
         analyzeQueue.async { [weak self] in
             for p in pairs {
                 let (from, to) = undo ? (p.newPath, p.oldPath) : (p.oldPath, p.newPath)
@@ -596,12 +771,18 @@ final class ControlCenterStore: ObservableObject {
                 finalURL = moved
                 self.recordPathRename(from: path, to: moved.path)
             }
+            self.cacheAnalysis(res, forPaths: [finalURL.path, path])
             CaptureFileOperations.writeSpotlightComment(for: finalURL, result: res)
             self.updateRustMeta(oldPath: path, newPath: finalURL.path != path ? finalURL.path : nil, res: res)
             DispatchQueue.main.async {
                 self.analyzingPaths.remove(path)
-                if let i = self.videoBasket.firstIndex(where: { $0.sourcePath == path }) { self.videoBasket[i].sourcePath = finalURL.path; self.applyMeta(res, at: i) }
+                if let i = self.videoBasket.firstIndex(where: { $0.sourcePath == path || $0.sourcePath == finalURL.path }) {
+                    self.videoBasket[i].sourcePath = finalURL.path
+                    self.applyMeta(res, at: i)
+                    self.persistBasket()
+                }
                 self.refreshAll()
+                self.onQuickCaptureBarUpdate?(finalURL.path, res.sensitiveBoxes, res.qrCodes)
                 if toastResult { self.showToast("已离线识别为「\(res.category)」：\(res.displayTitle.isEmpty ? finalURL.lastPathComponent : res.displayTitle)", kind: .success) }
             }
         }
@@ -614,18 +795,33 @@ final class ControlCenterStore: ObservableObject {
         videoBasket[i].category = r.category.isEmpty ? nil : r.category
         videoBasket[i].contentDate = r.contentDate; videoBasket[i].capturedAt = df.string(from: r.capturedDate)
         videoBasket[i].appName = r.appName; videoBasket[i].summary = r.summary.isEmpty ? nil : r.summary
+        videoBasket[i].ocrText = r.ocrText.isEmpty ? nil : r.ocrText
+        videoBasket[i].storyboardPath = r.storyboardPath
+        videoBasket[i].keyframeTimeline = r.keyframeTimeline
+        if let red = cachedRedactedPath(for: videoBasket[i].sourcePath) {
+            videoBasket[i].redactedPath = red
+        }
     }
 
-    private func optC<R>(_ s: String?, _ f: (UnsafePointer<CChar>?) -> R) -> R { s.map { $0.withCString(f) } ?? f(nil) }
-
     private func updateRustMeta(oldPath: String, newPath: String?, res: CaptureAnalysisResult?) {
-        _ = optC(oldPath) { op in optC(newPath) { np in optC(res?.displayTitle.isEmpty == false ? res?.displayTitle : nil) { dt in
-            optC(res?.contentDate) { cd in optC(res?.category.isEmpty == false ? res?.category : nil) { cat in
-                optC(res?.appName) { app in optC(res?.summary.isEmpty == false ? res?.summary : nil) { sum in
-                    self.rustCall { cf_update_capture_metadata(op, np, dt, cd, cat, app, sum) }
-                } }
-            } }
-        } } }
+        var payload: [String: Any] = ["old_path": oldPath]
+        if let np = newPath, !np.isEmpty { payload["new_path"] = np }
+        if let res {
+            if !res.displayTitle.isEmpty { payload["display_title"] = res.displayTitle }
+            if let cd = res.contentDate, !cd.isEmpty { payload["content_date"] = cd }
+            if !res.category.isEmpty { payload["category"] = res.category }
+            if let app = res.appName, !app.isEmpty { payload["app_name"] = app }
+            if !res.summary.isEmpty { payload["summary"] = res.summary }
+            if !res.ocrText.isEmpty { payload["ocr_text"] = res.ocrText }
+            if let amt = res.amountCents { payload["amount_cents"] = amt }
+            if let inv = res.invoiceNo, !inv.isEmpty { payload["invoice_no"] = inv }
+            payload["sensitive_count"] = res.sensitiveBoxes.count
+            if let sb = res.storyboardPath, !sb.isEmpty { payload["storyboard_path"] = sb }
+            if let kf = res.keyframeTimeline, !kf.isEmpty { payload["keyframe_timeline"] = kf }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        _ = json.withCString { ptr in self.rustCall { cf_update_capture_metadata_json(ptr) } }
     }
 
     func pinImage(path: String) {
@@ -642,55 +838,295 @@ final class ControlCenterStore: ObservableObject {
 
     func closeAllPins() { Task { @MainActor [weak self] in self?.pinManager?.closeAll(); self?.pinnedCount = 0; self?.showToast("已关闭全部贴图") } }
 
-    func isInBasket(path: String) -> Bool { videoBasket.contains { $0.sourcePath == path } }
+    private func loadPersistedBasket() {
+        let raw = rustCall { cf_get_basket_json() }
+        if let resp = decode(raw, BasketResponse.self), resp.ok, let items = resp.items {
+            videoBasket = items
+        }
+    }
+
+    private func persistBasket() {
+        struct BasketSavePayload: Encodable { let items: [VideoBasketItem] }
+        let snapshot = videoBasket
+        ctrlQueue.async { [weak self] in
+            guard let self,
+                  let data = try? JSONEncoder().encode(BasketSavePayload(items: snapshot)),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            _ = json.withCString { ptr in self.rustCall { cf_save_basket_json(ptr) } }
+        }
+    }
+
+    func isInBasket(path: String) -> Bool {
+        let resolved = resolveCurrentPath(path)
+        return videoBasket.contains { $0.sourcePath == path || $0.sourcePath == resolved }
+    }
+
     func toggleBasketItem(from item: HistoryItem) {
-        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path }) { videoBasket.remove(at: idx); showToast("已从素材篮移除"); return }
+        let resolved = resolveCurrentPath(item.path)
+        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path || $0.sourcePath == resolved }) {
+            videoBasket.remove(at: idx)
+            persistBasket()
+            showToast("已从素材篮移除")
+            return
+        }
         let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
-        addBasketItem(path: item.path, kind: kind, note: "", durationSecs: item.duration_secs, displayTitle: item.display_title, category: item.category, contentDate: item.content_date, capturedAt: df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch))), appName: item.app_name, summary: item.summary)
+        addBasketItem(
+            path: item.path, kind: kind, note: "", durationSecs: item.duration_secs,
+            displayTitle: item.display_title, category: item.category, contentDate: item.content_date,
+            capturedAt: df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch))),
+            appName: item.app_name, summary: item.summary,
+            ocrText: item.ocr_text, redactedPath: cachedRedactedPath(for: item.path),
+            storyboardPath: item.storyboard_path, keyframeTimeline: item.keyframe_timeline
+        )
         showToast("已加入 AI Agent 素材篮（共 \(videoBasket.count) 项）", kind: .success)
     }
 
-    func addBasketItem(path: String, kind: String, note: String, durationSecs: UInt64?, displayTitle: String? = nil, category: String? = nil, contentDate: String? = nil, capturedAt: String? = nil, appName: String? = nil, summary: String? = nil) {
+    func addBasketItem(
+        path: String, kind: String, note: String, durationSecs: UInt64?,
+        displayTitle: String? = nil, category: String? = nil, contentDate: String? = nil,
+        capturedAt: String? = nil, appName: String? = nil, summary: String? = nil,
+        ocrText: String? = nil, redactedPath: String? = nil, storyboardPath: String? = nil, keyframeTimeline: String? = nil
+    ) {
         let target = resolveCurrentPath(path)
+        let cached = cachedAnalysis(for: target)
+        let effOcr = ocrText ?? (cached?.ocrText.isEmpty == false ? cached?.ocrText : nil)
+        let effRed = redactedPath ?? cachedRedactedPath(for: target)
+        let effSb = storyboardPath ?? cached?.storyboardPath
+        let effKf = keyframeTimeline ?? cached?.keyframeTimeline
+
         if let i = videoBasket.firstIndex(where: { $0.sourcePath == target || $0.sourcePath == path }) {
             videoBasket[i].sourcePath = target
             if !note.isEmpty { videoBasket[i].note = note }
             if let v = displayTitle { videoBasket[i].displayTitle = v }; if let v = category { videoBasket[i].category = v }
             if let v = contentDate { videoBasket[i].contentDate = v }; if let v = capturedAt { videoBasket[i].capturedAt = v }
             if let v = appName { videoBasket[i].appName = v }; if let v = summary { videoBasket[i].summary = v }
+            if let v = effOcr { videoBasket[i].ocrText = v }; if let v = effRed { videoBasket[i].redactedPath = v }
+            if let v = effSb { videoBasket[i].storyboardPath = v }; if let v = effKf { videoBasket[i].keyframeTimeline = v }
+            persistBasket()
             return
         }
-        videoBasket.append(VideoBasketItem(id: UUID().uuidString, sourcePath: target, kind: kind, note: note, durationSecs: durationSecs, displayTitle: displayTitle, category: category, contentDate: contentDate, capturedAt: capturedAt, appName: appName, summary: summary))
+        videoBasket.append(VideoBasketItem(
+            id: UUID().uuidString, sourcePath: target, kind: kind, note: note, durationSecs: durationSecs,
+            displayTitle: displayTitle, category: category, contentDate: contentDate, capturedAt: capturedAt,
+            appName: appName, summary: summary, ocrText: effOcr, redactedPath: effRed,
+            storyboardPath: effSb, keyframeTimeline: effKf
+        ))
+        persistBasket()
     }
 
-    func removeBasketItem(id: String) { videoBasket.removeAll { $0.id == id } }
+    func removeBasketItem(id: String) { videoBasket.removeAll { $0.id == id }; persistBasket() }
     func moveBasketItem(id: String, offset: Int) {
         guard let i = videoBasket.firstIndex(where: { $0.id == id }), (0..<videoBasket.count).contains(i + offset) else { return }
         videoBasket.insert(videoBasket.remove(at: i), at: i + offset)
+        persistBasket()
     }
-    func updateBasketNote(id: String, note: String) { if let i = videoBasket.firstIndex(where: { $0.id == id }) { videoBasket[i].note = note } }
-    func clearBasket() { videoBasket.removeAll(); showToast("已清空 AI Agent 素材篮") }
+    func updateBasketNote(id: String, note: String) {
+        if let i = videoBasket.firstIndex(where: { $0.id == id }) {
+            videoBasket[i].note = note
+            persistBasket()
+        }
+    }
+    func clearBasket() { videoBasket.removeAll(); persistBasket(); showToast("已清空 AI Agent 素材篮") }
 
-    func exportVideoBasket(openFolder: Bool = false) {
+    // MARK: - 隐私脱敏、二维码、5000 条记忆库检索、报销包与 Bug 复现单、MCP 配置
+
+    func redactAndCopyImage(path: String, style: RedactionStyle = .mosaic) {
+        let target = resolveCurrentPath(path)
+        guard FileManager.default.fileExists(atPath: target) else {
+            showToast("原截图文件已不存在", kind: .error, hud: true)
+            return
+        }
+        analyzeQueue.async { [weak self] in
+            guard let self else { return }
+            let boxes: [SensitiveBox]
+            if let cached = self.cachedAnalysis(for: target), !cached.sensitiveBoxes.isEmpty {
+                boxes = cached.sensitiveBoxes
+            } else {
+                boxes = CaptureAnalyzer.quickScanImage(at: URL(fileURLWithPath: target)).sensitiveBoxes
+            }
+            guard !boxes.isEmpty else {
+                DispatchQueue.main.async {
+                    self.showToast("未检测到可脱敏的敏感信息", kind: .info, hud: true)
+                }
+                return
+            }
+            guard let redactedPath = CaptureAnalyzer.renderRedactedCopy(from: target, boxes: boxes, style: style, saveToPath: nil) else {
+                DispatchQueue.main.async {
+                    self.showToast("生成脱敏副本失败", kind: .error, hud: true)
+                }
+                return
+            }
+            self.cacheRedactedPath(redactedPath, forPaths: [target, path])
+            let copied = SystemHardware.copyImageFileToPasteboard(path: redactedPath)
+            DispatchQueue.main.async {
+                var changed = false
+                for i in self.videoBasket.indices where self.videoBasket[i].sourcePath == target || self.videoBasket[i].sourcePath == path {
+                    self.videoBasket[i].redactedPath = redactedPath
+                    changed = true
+                }
+                if changed { self.persistBasket() }
+                if copied { self.flashBadge("✓ 已脱敏") }
+                self.showToast("已遮盖 \(boxes.count) 处敏感信息并复制脱敏图 ✓", kind: .success, duration: 3.4, hud: true)
+            }
+        }
+    }
+
+    func handleQRCodeAction(_ qr: DetectedQRCode) {
+        let trimmed = qr.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        if qr.isURL, let url = URL(string: trimmed) {
+            NSWorkspace.shared.open(url)
+            showToast("已在浏览器打开二维码链接 ✓", kind: .success, hud: true)
+            return
+        }
+        SystemHardware.copyTextToPasteboard(trimmed)
+        if qr.isPaymentLike {
+            showToast("已复制付款码内容（谨防盗刷，建议点击「脱敏」后再分享）", kind: .warning, duration: 4.2, hud: true)
+        } else {
+            showToast("已复制二维码文本内容 ✓", kind: .success, hud: true)
+        }
+    }
+
+    func searchMemoryLibrary(query: String, category: String, month: String = "") {
+        searchToken &+= 1
+        let token = searchToken
+        isSearchingMemory = true
+        var payload: [String: Any] = [
+            "query": query.trimmingCharacters(in: .whitespacesAndNewlines),
+            "limit": 60,
+        ]
+        if category == "录屏" {
+            payload["kind"] = "recording"
+        } else if category == "截屏" {
+            payload["kind"] = "screenshot"
+        } else if !category.isEmpty && category != "全部" {
+            payload["category"] = category
+        }
+        let m = month.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !m.isEmpty { payload["month"] = m }
+
+        pollQueue.async { [weak self] in
+            guard let self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async { self?.isSearchingMemory = false }
+                return
+            }
+            let raw = json.withCString { ptr in self.rustCall { cf_search_history_json(ptr) } }
+            let resp = self.decode(raw, SearchHistoryResponse.self)
+            DispatchQueue.main.async {
+                guard token == self.searchToken else { return }
+                self.isSearchingMemory = false
+                guard let resp, resp.ok else { return }
+                self.totalIndexedCount = resp.total_indexed ?? 0
+                self.matchedCount = resp.matched_count ?? 0
+                self.matchedInvoiceCount = resp.invoice_count ?? 0
+                self.matchedTotalAmountCents = resp.total_amount_cents ?? 0
+                self.matchedDuplicateInvoiceCount = resp.duplicate_invoice_count ?? 0
+                self.searchResults = resp.items ?? []
+            }
+        }
+    }
+
+    func exportReimbursementPack(items: [HistoryItem], title: String = "报销凭证包") {
+        guard !items.isEmpty else { showToast("当前没有可导出的报销凭证", kind: .warning, hud: true); return }
+        let baseDir = config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : config.screenshot_dir
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
+        let mapped: [[String: Any]] = items.map { it in
+            var d: [String: Any] = [
+                "source_path": resolveCurrentPath(it.path),
+                "captured_at": df.string(from: Date(timeIntervalSince1970: TimeInterval(it.created_at_epoch))),
+            ]
+            if let v = it.content_date, !v.isEmpty { d["content_date"] = v }
+            if let v = it.category, !v.isEmpty { d["category"] = v }
+            if let v = it.display_title, !v.isEmpty { d["display_title"] = v }
+            if let v = it.summary, !v.isEmpty { d["summary"] = v }
+            if let v = it.amount_cents { d["amount_cents"] = v }
+            if let v = it.invoice_no, !v.isEmpty { d["invoice_no"] = v }
+            return d
+        }
+        let payload: [String: Any] = ["base_dir": baseDir, "title": title, "items": mapped]
+        ctrlQueue.async { [weak self] in
+            guard let self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let raw = json.withCString { ptr in self.rustCall { cf_export_reimbursement_json(ptr) } }
+            DispatchQueue.main.async {
+                guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                    self.showToast("导出报销凭证包失败", kind: .error, hud: true); return
+                }
+                guard obj["ok"] as? Bool == true, let dir = obj["bundle_dir"] as? String else {
+                    self.showToast(obj["message"] as? String ?? "导出报销凭证包失败", kind: .error, hud: true); return
+                }
+                SystemHardware.openFolder(path: dir)
+                let uniq = obj["unique_count"] as? Int ?? items.count
+                let dup = obj["duplicate_count"] as? Int ?? 0
+                let totalCents = (obj["total_amount_cents"] as? NSNumber)?.int64Value ?? 0
+                let dupSuffix = dup > 0 ? "（已过滤 \(dup) 笔重复）" : ""
+                self.flashBadge("✓ 报销包")
+                self.showToast("已归档 \(uniq) 笔凭证 · 合计 ¥\(Self.formatYuan(totalCents))\(dupSuffix) ✓", kind: .success, duration: 4.5, hud: true)
+            }
+        }
+    }
+
+    private func ensureRedactedCopyIfNeeded(for item: VideoBasketItem) -> String? {
+        guard item.kind != "recording" else { return item.redactedPath }
+        if let existing = item.redactedPath, FileManager.default.fileExists(atPath: existing) { return existing }
+        let target = resolveCurrentPath(item.sourcePath)
+        if let cached = cachedRedactedPath(for: target) { return cached }
+        guard FileManager.default.fileExists(atPath: target) else { return nil }
+        let boxes: [SensitiveBox]
+        if let cached = cachedAnalysis(for: target) {
+            boxes = cached.sensitiveBoxes
+        } else {
+            boxes = CaptureAnalyzer.quickScanImage(at: URL(fileURLWithPath: target)).sensitiveBoxes
+        }
+        guard !boxes.isEmpty else { return nil }
+        if let red = CaptureAnalyzer.renderRedactedCopy(from: target, boxes: boxes, style: .mosaic, saveToPath: nil) {
+            cacheRedactedPath(red, forPaths: [target, item.sourcePath])
+            return red
+        }
+        return nil
+    }
+
+    private func basketItemDict(_ it: VideoBasketItem, resolvedSource: String, redactedPath: String?) -> [String: Any] {
+        var d: [String: Any] = ["source_path": resolvedSource, "kind": it.kind, "note": it.note]
+        if let v = it.durationSecs { d["duration_secs"] = v }
+        if let v = it.displayTitle { d["display_title"] = v }; if let v = it.category { d["category"] = v }
+        if let v = it.contentDate { d["content_date"] = v }; if let v = it.capturedAt { d["captured_at"] = v }
+        if let v = it.appName { d["app_name"] = v }; if let v = it.summary { d["summary"] = v }
+        if let v = it.ocrText { d["ocr_text"] = v }
+        if let v = redactedPath { d["redacted_path"] = v }
+        if let v = it.storyboardPath { d["storyboard_path"] = v }
+        if let v = it.keyframeTimeline { d["keyframe_timeline"] = v }
+        return d
+    }
+
+    func exportVideoBasket(openFolder: Bool = false, safeRedact: Bool? = nil) {
         let items = videoBasket
         guard !items.isEmpty else { showToast("素材篮还是空的", kind: .warning); return }
+        let useSafeRedact = safeRedact ?? basketSafeRedact
         let baseDir = config.recording_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path : config.recording_dir
-        let payload: [String: Any] = [
-            "base_dir": baseDir,
-            "items": items.map { it -> [String: Any] in
-                var d: [String: Any] = ["source_path": it.sourcePath, "kind": it.kind, "note": it.note]
-                if let v = it.durationSecs { d["duration_secs"] = v }
-                if let v = it.displayTitle { d["display_title"] = v }; if let v = it.category { d["category"] = v }
-                if let v = it.contentDate { d["content_date"] = v }; if let v = it.capturedAt { d["captured_at"] = v }
-                if let v = it.appName { d["app_name"] = v }; if let v = it.summary { d["summary"] = v }
-                return d
-            },
-        ]
+
         ctrlQueue.async { [weak self] in
-            guard let self, let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { return }
+            guard let self else { return }
+            var newlyRedacted: [String: String] = [:]
+            let serializedItems: [[String: Any]] = items.map { it in
+                let target = self.resolveCurrentPath(it.sourcePath)
+                let redPath = useSafeRedact ? self.ensureRedactedCopyIfNeeded(for: it) : it.redactedPath
+                if useSafeRedact, let r = redPath, r != it.redactedPath { newlyRedacted[it.id] = r }
+                return self.basketItemDict(it, resolvedSource: target, redactedPath: redPath)
+            }
+            let payload: [String: Any] = ["base_dir": baseDir, "safe_redact": useSafeRedact, "items": serializedItems]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { return }
             let raw = json.withCString { ptr in self.rustCall { cf_export_basket_json(ptr) } }
             DispatchQueue.main.async {
+                if !newlyRedacted.isEmpty {
+                    for i in self.videoBasket.indices {
+                        if let r = newlyRedacted[self.videoBasket[i].id] { self.videoBasket[i].redactedPath = r }
+                    }
+                    self.persistBasket()
+                }
                 guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
                     self.showToast("导出素材包失败", kind: .error, hud: true); return
                 }
@@ -699,10 +1135,82 @@ final class ControlCenterStore: ObservableObject {
                 }
                 SystemHardware.copyTextToPasteboard(prompt)
                 self.flashBadge("✓ 素材已复制")
-                self.showToast("已打包 \(obj["item_count"] as? Int ?? items.count) 项素材并复制指令，直接粘贴给任意 AI Agent ✓", kind: .success, duration: 4.2, hud: true)
+                self.showToast("已打包 \(obj["item_count"] as? Int ?? items.count) 项素材并复制指令\(useSafeRedact ? "（脱敏优先）" : "") ✓", kind: .success, duration: 4.2, hud: true)
                 if openFolder { SystemHardware.openFolder(path: dir) }
             }
         }
+    }
+
+    func exportBugReport(from items: [HistoryItem]? = nil, openFolder: Bool = false) {
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
+        let sourceItems: [VideoBasketItem]
+        if !videoBasket.isEmpty {
+            sourceItems = videoBasket
+        } else {
+            let candidates: [HistoryItem]
+            if let provided = items, !provided.isEmpty {
+                candidates = provided
+            } else {
+                var seen = Set<String>()
+                candidates = (history + searchResults).filter { $0.category == "报错" && seen.insert($0.path).inserted }
+            }
+            guard !candidates.isEmpty else {
+                showToast("素材篮为空，且未找到最近的「报错」记录", kind: .warning, hud: true)
+                return
+            }
+            sourceItems = candidates.prefix(10).map { it in
+                let kind = it.kind == "recording" ? "recording" : (it.mode == "voice_annotated" ? "annotated" : "screenshot")
+                return VideoBasketItem(
+                    id: it.id, sourcePath: resolveCurrentPath(it.path), kind: kind, note: "", durationSecs: it.duration_secs,
+                    displayTitle: it.display_title, category: it.category, contentDate: it.content_date,
+                    capturedAt: df.string(from: Date(timeIntervalSince1970: TimeInterval(it.created_at_epoch))),
+                    appName: it.app_name, summary: it.summary, ocrText: it.ocr_text,
+                    redactedPath: cachedRedactedPath(for: it.path), storyboardPath: it.storyboard_path, keyframeTimeline: it.keyframe_timeline
+                )
+            }
+        }
+        let baseDir = config.recording_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path : config.recording_dir
+        ctrlQueue.async { [weak self] in
+            guard let self else { return }
+            let serialized = sourceItems.map { it in
+                let target = self.resolveCurrentPath(it.sourcePath)
+                let red = self.ensureRedactedCopyIfNeeded(for: it)
+                return self.basketItemDict(it, resolvedSource: target, redactedPath: red)
+            }
+            let payload: [String: Any] = ["base_dir": baseDir, "title": "控台问题复现", "safe_redact": true, "items": serialized]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { return }
+            let raw = json.withCString { ptr in self.rustCall { cf_export_bug_report_json(ptr) } }
+            DispatchQueue.main.async {
+                guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                    self.showToast("生成 Bug 复现单失败", kind: .error, hud: true); return
+                }
+                guard obj["ok"] as? Bool == true, let markdown = obj["markdown"] as? String, let dir = obj["bundle_dir"] as? String else {
+                    self.showToast(obj["message"] as? String ?? "生成 Bug 复现单失败", kind: .error, hud: true); return
+                }
+                SystemHardware.copyTextToPasteboard(markdown)
+                self.flashBadge("✓ Bug单")
+                self.showToast("已生成 Bug 复现单（含时间线与 OCR）并复制 Markdown ✓", kind: .success, duration: 4.2, hud: true)
+                if openFolder { SystemHardware.openFolder(path: dir) }
+            }
+        }
+    }
+
+    func copyMCPConfigSnippet() {
+        let exe = Bundle.main.executablePath ?? "/Applications/控台.app/Contents/MacOS/ControlForge"
+        let snippetDict: [String: Any] = [
+            "mcpServers": [
+                "controlforge": [
+                    "command": exe,
+                    "args": ["--mcp"],
+                ]
+            ]
+        ]
+        let opts: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let snippet = (try? JSONSerialization.data(withJSONObject: snippetDict, options: opts)).flatMap { String(data: $0, encoding: .utf8) }
+            ?? "{\"mcpServers\":{\"controlforge\":{\"command\":\"\(exe)\",\"args\":[\"--mcp\"]}}}"
+        SystemHardware.copyTextToPasteboard(snippet)
+        flashBadge("✓ MCP配置")
+        showToast("已复制 MCP 配置 JSON（兼容 Claude / Cursor / Codex / Antigravity）✓", kind: .success, duration: 3.8, hud: true)
     }
 
     private func handleGeneric(_ raw: String?, okKind: ToastKind, hud: Bool) {
@@ -713,5 +1221,11 @@ final class ControlCenterStore: ObservableObject {
     static func formatDuration(_ secs: UInt64) -> String {
         let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60)
         return h > 0 ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+
+    static func formatYuan(_ cents: Int64) -> String {
+        let sign = cents < 0 ? "-" : ""
+        let absVal = cents.magnitude
+        return String(format: "%@%llu.%02llu", sign, absVal / 100, absVal % 100)
     }
 }

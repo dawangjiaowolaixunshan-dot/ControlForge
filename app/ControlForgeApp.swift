@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Darwin
 import SwiftUI
 
 @main
@@ -8,6 +9,26 @@ struct ControlForgeLauncher {
 
     @MainActor
     static func main() {
+        let args = CommandLine.arguments
+        if args.contains("--mcp") {
+            cf_init()
+            exit(cf_run_mcp_stdio())
+        }
+        if let idx = args.firstIndex(of: "--cli") {
+            cf_init()
+            let cliArgs = Array(args.dropFirst(idx + 1))
+            let jsonArgs = (try? JSONEncoder().encode(cliArgs)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            let output: String = jsonArgs.withCString { ptr in
+                guard let resPtr = cf_run_cli_json(ptr) else { return "{\"ok\":false,\"message\":\"CLI 调用返回为空\"}" }
+                defer { cf_string_free(resPtr) }
+                return String(cString: resPtr)
+            }
+            print(output)
+            fflush(stdout)
+            let ok = (output.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["ok"] as? Bool ?? false
+            exit(ok ? 0 : 1)
+        }
+
         let app = NSApplication.shared
         let delegate = AppDelegate()
         keptDelegate = delegate
@@ -44,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onGlobalFeedback = { [weak self] msg, kind in self?.feedbackHUD.show(message: msg, kind: kind) }
         store.onPermissionBlocked = { [weak self] in self?.openPanel() }
         store.onQuickCaptureBar = { [weak self] path in self?.quickBar.show(imagePath: path) }
+        store.onQuickCaptureBarUpdate = { [weak self] path, boxes, qrs in
+            self?.quickBar.updateAnalysis(for: path, sensitiveBoxes: boxes, qrCodes: qrs)
+        }
 
         let posKey = "NSStatusItem Preferred Position ControlForgeStatus"
         if UserDefaults.standard.object(forKey: posKey) == nil { UserDefaults.standard.set(160, forKey: posKey) }
@@ -152,11 +176,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
     private func openPanel() {
+        store.setPanelVisible(true)
         store.refreshAll()
-        let screen = NSScreen.main ?? NSScreen.screens.first ?? NSScreen()
+        let screen = DisplayCoordinateMapper.screenContainingMouse()
         let vis = screen.visibleFrame, sz = panel.frame.size
         var ox = vis.maxX - sz.width - 12, oy = vis.maxY - sz.height - 8
-        if let bw = statusItem.button?.window, bw.isVisible, bw.frame.width > 4, bw.frame.midX > screen.frame.midX, bw.frame.maxX <= screen.frame.maxX + 4 {
+        if let bw = statusItem.button?.window, bw.isVisible, bw.frame.width > 4,
+           screen.frame.contains(NSPoint(x: bw.frame.midX, y: bw.frame.midY)),
+           bw.frame.midX > screen.frame.midX, bw.frame.maxX <= screen.frame.maxX + 4 {
             ox = min(max(bw.frame.midX - sz.width / 2, vis.minX + 12), vis.maxX - sz.width - 12)
             oy = min(bw.frame.minY - sz.height - 6, vis.maxY - sz.height - 6)
         }
@@ -177,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func closePanel(force: Bool) {
         if !force && (pinModel.isPinned || hotKeys.recordingAction != nil) { return }
         hotKeys.cancelRecording(); panel.orderOut(nil); removeMonitors()
+        store.setPanelVisible(false)
     }
 
     private func removeMonitors() {

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO;
 
 namespace ControlForge.App.Services;
 
@@ -111,15 +113,50 @@ public static class AudioPcmMixer
         int blockAlign = format.BlockAlign, inputFrames = inputBytes.Length / blockAlign;
         if (inputFrames <= 0) return [];
 
-        var srcL = new float[inputFrames];
-        var srcR = new float[inputFrames];
-        int bps = format.BytesPerSample, ch = format.Channels;
+        float[] srcL = ArrayPool<float>.Shared.Rent(inputFrames);
+        float[] srcR = ArrayPool<float>.Shared.Rent(inputFrames);
+        try
+        {
+            DecodeToStereoFloat(inputBytes, format, inputFrames, srcL, srcR);
+
+            int outFrames = EstimateResampledFrameCount(inputFrames, format.SampleRate);
+            var output = new byte[outFrames * TargetBytesPerFrame];
+            if (format.SampleRate == TargetSampleRate)
+            {
+                for (int i = 0; i < outFrames; i++) WriteFrame(output, i, srcL[i], srcR[i]);
+                return output;
+            }
+            double step = (double)format.SampleRate / TargetSampleRate;
+            int lastIdx = inputFrames - 1;
+            for (int i = 0; i < outFrames; i++)
+            {
+                double pos = i * step;
+                int idx0 = (int)pos;
+                if (idx0 >= lastIdx) WriteFrame(output, i, srcL[lastIdx], srcR[lastIdx]);
+                else
+                {
+                    float frac = (float)(pos - idx0);
+                    WriteFrame(output, i, srcL[idx0] + (srcL[idx0 + 1] - srcL[idx0]) * frac, srcR[idx0] + (srcR[idx0 + 1] - srcR[idx0]) * frac);
+                }
+            }
+            return output;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(srcL);
+            ArrayPool<float>.Shared.Return(srcR);
+        }
+    }
+
+    internal static void DecodeToStereoFloat(ReadOnlySpan<byte> inputBytes, AudioPcmFormat format, int inputFrames, float[] dstL, float[] dstR)
+    {
+        int blockAlign = format.BlockAlign, bps = format.BytesPerSample, ch = format.Channels;
         for (int f = 0; f < inputFrames; f++)
         {
             int off = f * blockAlign;
             float c0 = ReadSample(inputBytes.Slice(off, bps), format);
-            if (ch == 1) { srcL[f] = c0; srcR[f] = c0; }
-            else if (ch == 2) { srcL[f] = c0; srcR[f] = ReadSample(inputBytes.Slice(off + bps, bps), format); }
+            if (ch == 1) { dstL[f] = c0; dstR[f] = c0; }
+            else if (ch == 2) { dstL[f] = c0; dstR[f] = ReadSample(inputBytes.Slice(off + bps, bps), format); }
             else
             {
                 float c1 = ReadSample(inputBytes.Slice(off + bps, bps), format);
@@ -130,31 +167,10 @@ public static class AudioPcmMixer
                     l += 0.5f * ReadSample(inputBytes.Slice(off + 4 * bps, bps), format);
                     r += 0.5f * ReadSample(inputBytes.Slice(off + 5 * bps, bps), format);
                 }
-                srcL[f] = SoftLimitSample(l); srcR[f] = SoftLimitSample(r);
+                dstL[f] = SoftLimitSample(l);
+                dstR[f] = SoftLimitSample(r);
             }
         }
-
-        int outFrames = EstimateResampledFrameCount(inputFrames, format.SampleRate);
-        var output = new byte[outFrames * TargetBytesPerFrame];
-        if (format.SampleRate == TargetSampleRate)
-        {
-            for (int i = 0; i < outFrames; i++) WriteFrame(output, i, srcL[i], srcR[i]);
-            return output;
-        }
-        double step = (double)format.SampleRate / TargetSampleRate;
-        int lastIdx = inputFrames - 1;
-        for (int i = 0; i < outFrames; i++)
-        {
-            double pos = i * step;
-            int idx0 = (int)pos;
-            if (idx0 >= lastIdx) WriteFrame(output, i, srcL[lastIdx], srcR[lastIdx]);
-            else
-            {
-                float frac = (float)(pos - idx0);
-                WriteFrame(output, i, srcL[idx0] + (srcL[idx0 + 1] - srcL[idx0]) * frac, srcR[idx0] + (srcR[idx0 + 1] - srcR[idx0]) * frac);
-            }
-        }
-        return output;
     }
 
     public static byte[] MixToStereo48kPcm16(ReadOnlySpan<byte> primaryPcm48kStereo16, ReadOnlySpan<byte> secondaryPcm48kStereo16)
@@ -197,7 +213,7 @@ public static class AudioPcmMixer
         };
     }
 
-    private static void WriteFrame(byte[] dst, int idx, float l, float r)
+    internal static void WriteFrame(byte[] dst, int idx, float l, float r)
     {
         int off = idx * TargetBytesPerFrame;
         BinaryPrimitives.WriteInt16LittleEndian(dst.AsSpan(off, 2), FloatToInt16(SoftLimitSample(l)));
@@ -205,6 +221,155 @@ public static class AudioPcmMixer
     }
 
     private static short FloatToInt16(float value) => (short)Math.Clamp((int)MathF.Round(value * 32767f), short.MinValue, short.MaxValue);
+}
+
+/// <summary>有状态流式音频重采样器：跨分包连续保持小数相位与上一包尾帧，基于 ArrayPool 消除高频 GC 分配。</summary>
+public sealed class StreamingStereo48kResampler
+{
+    private readonly object _sync = new();
+    private AudioPcmFormat _format;
+    private bool _hasFormat;
+    private double _phase;
+    private float _prevL;
+    private float _prevR;
+    private bool _hasPrev;
+
+    public void Reset()
+    {
+        lock (_sync)
+        {
+            ResetLocked();
+        }
+    }
+
+    public byte[] ConvertToStereo48kPcm16(ReadOnlySpan<byte> inputBytes, AudioPcmFormat format)
+        => ProcessInternal(inputBytes, format, destination: null) ?? [];
+
+    public void ConvertToStereo48kPcm16(ReadOnlySpan<byte> inputBytes, AudioPcmFormat format, Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        _ = ProcessInternal(inputBytes, format, destination);
+    }
+
+    private void ResetLocked()
+    {
+        _format = default;
+        _hasFormat = false;
+        _phase = 0.0;
+        _prevL = 0f;
+        _prevR = 0f;
+        _hasPrev = false;
+    }
+
+    private byte[]? ProcessInternal(ReadOnlySpan<byte> inputBytes, AudioPcmFormat format, Stream? destination)
+    {
+        if (!format.IsValid) throw new ArgumentException("不支持的输入 PCM 格式参数", nameof(format));
+
+        lock (_sync)
+        {
+            if (_hasFormat && _format != format) ResetLocked();
+            _format = format;
+            _hasFormat = true;
+
+            int inputFrames = inputBytes.Length / format.BlockAlign;
+            if (inputFrames <= 0) return destination is null ? [] : null;
+
+            float[] srcL = ArrayPool<float>.Shared.Rent(inputFrames);
+            float[] srcR = ArrayPool<float>.Shared.Rent(inputFrames);
+            byte[]? outBuf = null;
+            try
+            {
+                AudioPcmMixer.DecodeToStereoFloat(inputBytes, format, inputFrames, srcL, srcR);
+                int lastIdx = inputFrames - 1;
+
+                if (format.SampleRate == AudioPcmMixer.TargetSampleRate && _phase == 0.0)
+                {
+                    int outBytes = inputFrames * AudioPcmMixer.TargetBytesPerFrame;
+                    outBuf = ArrayPool<byte>.Shared.Rent(outBytes);
+                    for (int i = 0; i < inputFrames; i++) AudioPcmMixer.WriteFrame(outBuf, i, srcL[i], srcR[i]);
+
+                    _prevL = srcL[lastIdx];
+                    _prevR = srcR[lastIdx];
+                    _hasPrev = true;
+                    _phase = 0.0;
+
+                    if (destination is not null) { destination.Write(outBuf, 0, outBytes); return null; }
+                    return outBuf.AsSpan(0, outBytes).ToArray();
+                }
+
+                double step = (double)format.SampleRate / AudioPcmMixer.TargetSampleRate;
+                double pos = _phase;
+                if (pos > lastIdx)
+                {
+                    _prevL = srcL[lastIdx];
+                    _prevR = srcR[lastIdx];
+                    _hasPrev = true;
+                    _phase = pos - inputFrames;
+                    return destination is null ? [] : null;
+                }
+
+                int maxOutFrames = Math.Max(1, (int)Math.Floor((lastIdx - pos) / step) + 4);
+                outBuf = ArrayPool<byte>.Shared.Rent(maxOutFrames * AudioPcmMixer.TargetBytesPerFrame);
+                int outFrames = 0;
+
+                while (pos <= lastIdx && outFrames < maxOutFrames)
+                {
+                    float l, r;
+                    if (pos < 0.0)
+                    {
+                        if (_hasPrev)
+                        {
+                            float frac = (float)Math.Clamp(pos + 1.0, 0.0, 1.0);
+                            l = _prevL + (srcL[0] - _prevL) * frac;
+                            r = _prevR + (srcR[0] - _prevR) * frac;
+                        }
+                        else
+                        {
+                            l = srcL[0];
+                            r = srcR[0];
+                        }
+                    }
+                    else
+                    {
+                        int idx0 = (int)pos;
+                        if (idx0 >= lastIdx)
+                        {
+                            l = srcL[lastIdx];
+                            r = srcR[lastIdx];
+                        }
+                        else
+                        {
+                            float frac = (float)(pos - idx0);
+                            l = srcL[idx0] + (srcL[idx0 + 1] - srcL[idx0]) * frac;
+                            r = srcR[idx0] + (srcR[idx0 + 1] - srcR[idx0]) * frac;
+                        }
+                    }
+
+                    AudioPcmMixer.WriteFrame(outBuf, outFrames++, l, r);
+                    pos += step;
+                }
+
+                _prevL = srcL[lastIdx];
+                _prevR = srcR[lastIdx];
+                _hasPrev = true;
+                _phase = pos - inputFrames;
+
+                int totalOutBytes = outFrames * AudioPcmMixer.TargetBytesPerFrame;
+                if (destination is not null)
+                {
+                    if (totalOutBytes > 0) destination.Write(outBuf, 0, totalOutBytes);
+                    return null;
+                }
+                return totalOutBytes > 0 ? outBuf.AsSpan(0, totalOutBytes).ToArray() : [];
+            }
+            finally
+            {
+                if (outBuf is not null) ArrayPool<byte>.Shared.Return(outBuf);
+                ArrayPool<float>.Shared.Return(srcL);
+                ArrayPool<float>.Shared.Return(srcR);
+            }
+        }
+    }
 }
 
 /// <summary>悬浮停录红胶囊与选区红框纯函数布局计算器。</summary>

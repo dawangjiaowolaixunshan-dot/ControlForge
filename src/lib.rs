@@ -2,6 +2,7 @@ mod analyzer;
 mod bundle;
 mod config;
 mod json;
+mod mcp;
 mod platform;
 mod recorder;
 
@@ -13,9 +14,10 @@ use std::os::raw::c_char;
 use std::sync::{Mutex, OnceLock};
 
 use crate::analyzer::{analyze_text_layout_json, analyze_video_frames_json, format_capture_filename_json};
-use crate::bundle::{batch_rename_json, export_basket_json};
+use crate::bundle::{batch_rename_json, export_basket_json, export_bug_report_json, export_reimbursement_pack_json};
 use crate::config::{CaptureRecord, StateStore};
-use crate::json::{err_json, json_opt_str, json_str, ok_json};
+use crate::json::{err_json, json_opt_str, json_str, ok_json, parse_json, JsonValue};
+use crate::mcp::{run_cli_json, run_mcp_stdio};
 use crate::platform::{
     capture_screenshot, detect_wifi_device, get_dark_mode, get_wifi_status, now_epoch_secs,
     set_dark_mode, set_wifi_enabled, KeepAwakeManager, ScreenshotMode,
@@ -90,6 +92,13 @@ pub extern "C" fn cf_start_recording_fullscreen(with_mic: bool, show_clicks: boo
 }
 
 #[no_mangle]
+pub extern "C" fn cf_start_recording_fullscreen_display(display_index: u32, with_mic: bool, show_clicks: bool) -> *mut c_char {
+    let rt = runtime();
+    let dir = rt.store.lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
+    res_c(rt.recorder.start_fullscreen_on_display(display_index, &dir, with_mic, show_clicks).map(|s| ok_json("全屏录屏已开始", &format!("\"recorder\":{}", s.to_json()))))
+}
+
+#[no_mangle]
 pub extern "C" fn cf_start_recording_region(x: i32, y: i32, width: i32, height: i32, with_mic: bool, show_clicks: bool) -> *mut c_char {
     let rt = runtime();
     let dir = rt.store.lock().unwrap_or_else(|e| e.into_inner()).config.recording_dir.clone();
@@ -106,6 +115,8 @@ pub extern "C" fn cf_stop_recording() -> *mut c_char {
                 id: format!("rec-{ep}"), kind: "recording".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: Some(out.duration_secs),
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
+                ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
+                storyboard_path: None, keyframe_timeline: None,
             });
         }
         let msg = if out.forced_kill { "录屏超时已强制终止并复位" } else if out.path.is_some() { "录屏已停止并保存" } else { "录屏已停止（未检测到有效文件）" };
@@ -138,6 +149,8 @@ pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
                 id: format!("shot-{ep}"), kind: "screenshot".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: None,
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
+                ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
+                storyboard_path: None, keyframe_timeline: None,
             });
         }
         ok_json("极速截屏已完成", &format!("\"cancelled\":false,\"path\":{},\"size_bytes\":{},\"auto_copy\":{auto_copy},\"mode\":{}", json_opt_str(out.path.as_deref()), out.size_bytes, json_str(&out.mode)))
@@ -163,6 +176,8 @@ pub extern "C" fn cf_register_capture_record(kind: *const c_char, mode: *const c
             id: format!("ext-{ep}"), kind: k, mode: m, path: p.clone(), created_at_epoch: ep, size_bytes: size,
             duration_secs: (duration_secs >= 0).then_some(duration_secs as u64),
             display_title: None, content_date: None, category: None, app_name: None, summary: None,
+            ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
+            storyboard_path: None, keyframe_timeline: None,
         });
         Ok(ok_json("已写入最近记录", &format!("\"path\":{},\"size_bytes\":{size}", json_str(&p))))
     })();
@@ -234,3 +249,78 @@ pub extern "C" fn cf_update_capture_metadata(
 #[no_mangle] pub extern "C" fn cf_format_capture_filename_json(j: *const c_char) -> *mut c_char { json_endpoint(j, "命名格式化输入 JSON 为空", format_capture_filename_json) }
 #[no_mangle] pub extern "C" fn cf_export_basket_json(j: *const c_char) -> *mut c_char { json_endpoint(j, "素材篮输入 JSON 为空", export_basket_json) }
 #[no_mangle] pub extern "C" fn cf_batch_rename_json(j: *const c_char) -> *mut c_char { json_endpoint(j, "批量改名输入 JSON 为空", batch_rename_json) }
+#[no_mangle] pub extern "C" fn cf_export_reimbursement_json(j: *const c_char) -> *mut c_char { json_endpoint(j, "报销打包输入 JSON 为空", export_reimbursement_pack_json) }
+#[no_mangle] pub extern "C" fn cf_export_bug_report_json(j: *const c_char) -> *mut c_char { json_endpoint(j, "Bug复现单输入 JSON 为空", export_bug_report_json) }
+
+#[no_mangle]
+pub extern "C" fn cf_search_history_json(query_json: *const c_char) -> *mut c_char {
+    res_c(req_c(query_json, "检索参数 JSON 为空").and_then(|raw| {
+        let root = parse_json(&raw)?;
+        let opt = |k: &str| root.get(k).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let q = opt("query").unwrap_or_default();
+        let cat = opt("category");
+        let month = opt("month");
+        let kind = opt("kind");
+        let limit = root.get("limit").and_then(JsonValue::as_u64).unwrap_or(50) as usize;
+        let s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(s.search_history(&q, cat.as_deref(), month.as_deref(), kind.as_deref(), limit))
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_get_basket_json() -> *mut c_char {
+    let s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+    into_c(format!("{{\"ok\":true,\"count\":{},\"items\":{}}}", s.basket.len(), s.basket_to_json()))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_save_basket_json(basket_json: *const c_char) -> *mut c_char {
+    res_c(req_c(basket_json, "素材篮 JSON 为空").and_then(|raw| {
+        let mut s = runtime().store.lock().unwrap_or_else(|e| e.into_inner());
+        s.replace_basket_from_json(&raw)?;
+        Ok(ok_json("素材篮已保存", &format!("\"count\":{}", s.basket.len())))
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_update_capture_metadata_json(payload_json: *const c_char) -> *mut c_char {
+    res_c(req_c(payload_json, "元数据更新 JSON 为空").and_then(|raw| {
+        let root = parse_json(&raw)?;
+        let opt = |k: &str| root.get(k).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let old = opt("old_path").ok_or("缺少 old_path 参数")?;
+        let new_p = opt("new_path");
+        let target = new_p.as_deref().unwrap_or(&old);
+        let size = std::fs::metadata(target).ok().map(|m| m.len()).filter(|&n| n > 0);
+        let updated = runtime().store.lock().unwrap_or_else(|e| e.into_inner()).update_record_metadata_ext(
+            &old,
+            new_p.as_deref(),
+            size,
+            opt("display_title"),
+            opt("content_date"),
+            opt("category"),
+            opt("app_name"),
+            opt("summary"),
+            opt("ocr_text"),
+            root.get("amount_cents").and_then(JsonValue::as_i64),
+            opt("invoice_no"),
+            root.get("sensitive_count").and_then(JsonValue::as_u64).map(|n| n as u32),
+            opt("storyboard_path"),
+            opt("keyframe_timeline"),
+            true,
+        )?;
+        Ok(ok_json(
+            if updated { "记录扩展元数据已更新" } else { "未找到对应记录，已跳过更新" },
+            &format!("\"updated\":{updated},\"path\":{}", json_str(target)),
+        ))
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn cf_run_mcp_stdio() -> i32 {
+    run_mcp_stdio(&runtime().store)
+}
+
+#[no_mangle]
+pub extern "C" fn cf_run_cli_json(args_json: *const c_char) -> *mut c_char {
+    res_c(req_c(args_json, "CLI 参数 JSON 为空").and_then(|raw| run_cli_json(&runtime().store, &raw)))
+}

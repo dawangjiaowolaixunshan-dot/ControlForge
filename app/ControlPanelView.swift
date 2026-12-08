@@ -23,6 +23,13 @@ struct ControlPanelView: View {
         }
     }
 
+    private var displayedHistory: [HistoryItem] {
+        if store.totalIndexedCount > 0 || !store.searchResults.isEmpty {
+            return store.searchResults
+        }
+        return filteredHistory
+    }
+
     var body: some View {
         ZStack {
             VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
@@ -50,6 +57,10 @@ struct ControlPanelView: View {
         .frame(width: 392, height: 632)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.14), lineWidth: 1))
+        .onAppear { store.searchMemoryLibrary(query: searchText, category: selectedCategory) }
+        .onChange(of: searchText) { _, newVal in store.searchMemoryLibrary(query: newVal, category: selectedCategory) }
+        .onChange(of: selectedCategory) { _, newVal in store.searchMemoryLibrary(query: searchText, category: newVal) }
+        .onChange(of: store.history) { _, _ in store.searchMemoryLibrary(query: searchText, category: selectedCategory) }
     }
 
     // MARK: - 顶栏与提示条
@@ -193,15 +204,26 @@ struct ControlPanelView: View {
                         .padding(.horizontal, 5.5).padding(.vertical, 1).background(Color.purple.opacity(0.18)).foregroundColor(.purple).clipShape(Capsule())
                 }
                 Spacer()
-                if store.videoBasket.isEmpty {
-                    Text("点下方文件「+篮」即可按序收集打包").font(.system(size: 10)).foregroundColor(.secondary)
-                } else {
+                Toggle("脱敏导出", isOn: $store.basketSafeRedact)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .help("开启后打包给云端 AI 时自动优先使用脱敏副本")
+                Button("Bug单") { store.exportBugReport() }
+                    .buttonStyle(.bordered).tint(.orange).controlSize(.mini)
+                    .help("将素材篮或最近报错截图一键整理为脱敏 Bug 复现单")
+            }
+            if store.videoBasket.isEmpty {
+                Text("点下方文件「+篮」即可按序收集打包，或直接点「Bug单」整理报错")
+                    .font(.system(size: 9.5)).foregroundColor(.secondary)
+            } else {
+                HStack(spacing: 6) {
+                    Text("按序整理后复制指令给 AI").font(.system(size: 9.5)).foregroundColor(.secondary)
+                    Spacer()
                     Button("清空") { store.clearBasket() }.buttonStyle(.plain).font(.system(size: 10.5)).foregroundColor(.secondary)
                     Button("打包复制") { store.exportVideoBasket(openFolder: false) }.buttonStyle(.borderedProminent).tint(.purple).controlSize(.mini)
                     Button { store.exportVideoBasket(openFolder: true) } label: { Image(systemName: "folder") }.buttonStyle(.bordered).controlSize(.mini).help("打包并打开文件夹")
                 }
-            }
-            if !store.videoBasket.isEmpty {
                 VStack(spacing: 5) {
                     ForEach(Array(store.videoBasket.enumerated()), id: \.element.id) { idx, item in
                         HStack(spacing: 6) {
@@ -225,22 +247,26 @@ struct ControlPanelView: View {
         }.modifier(PanelCard())
     }
 
-    // MARK: - 最近文件「活工作台」（缩略图 + 秒搜 + 鼠标直接拖出文件）
+    // MARK: - 屏幕记忆库（5000 条本地索引 + 秒搜 + 报销归档 + 拖出文件）
 
     private var recentHistoryCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let hasMemory = !store.history.isEmpty || store.totalIndexedCount > 0 || !searchText.isEmpty || selectedCategory != "全部"
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Label("最近文件", systemImage: "clock.arrow.circlepath").font(.system(size: 12, weight: .semibold))
-                Text("可搜索 · 可直接拖到微信/AI").font(.system(size: 9.5)).foregroundColor(.secondary)
+                Label("屏幕记忆库", systemImage: "clock.arrow.circlepath").font(.system(size: 12, weight: .semibold))
+                Text("已索引 \(store.totalIndexedCount) 条").font(.system(size: 9.5).monospacedDigit()).foregroundColor(.secondary)
+                if store.isSearchingMemory {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                }
                 Spacer()
-                if !store.history.isEmpty {
+                if !store.history.isEmpty || store.totalIndexedCount > 0 {
                     Button("清空") { store.clearHistory() }.buttonStyle(.plain).font(.system(size: 10.5)).foregroundColor(.secondary)
                 }
             }
-            if !store.history.isEmpty {
+            if hasMemory {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.system(size: 10.5)).foregroundColor(.secondary)
-                    TextField("搜发票 / 报错 / 微信 / 文件名…", text: $searchText).textFieldStyle(.plain).font(.system(size: 11))
+                    TextField("搜发票 / 报错 / OCR 内容 / 发票号…", text: $searchText).textFieldStyle(.plain).font(.system(size: 11))
                     if !searchText.isEmpty {
                         Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 10.5)).foregroundColor(.secondary) }.buttonStyle(.plain)
                     }
@@ -259,11 +285,37 @@ struct ControlPanelView: View {
                 }
             }
 
-            if filteredHistory.isEmpty {
-                Text(store.history.isEmpty ? "暂无记录，截屏或录屏后自动出现在这里" : "没有匹配的记录").font(.system(size: 11)).foregroundColor(.secondary).padding(.vertical, 6)
+            if (selectedCategory == "发票" || selectedCategory == "付款") && store.matchedCount > 0 {
+                HStack(spacing: 6) {
+                    Image(systemName: "yensign.circle.fill").font(.system(size: 12)).foregroundColor(.green)
+                    HStack(spacing: 4) {
+                        Text("共 \(store.matchedInvoiceCount) 笔 · 合计 ¥\(ControlCenterStore.formatYuan(store.matchedTotalAmountCents))")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.82)
+                        if store.matchedDuplicateInvoiceCount > 0 {
+                            Text("含 \(store.matchedDuplicateInvoiceCount) 笔重复")
+                                .font(.system(size: 9, weight: .semibold))
+                                .padding(.horizontal, 4.5).padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.18)).foregroundColor(.orange)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Button("导出报销包") {
+                        store.exportReimbursementPack(items: displayedHistory, title: "\(selectedCategory)报销凭证")
+                    }.buttonStyle(.borderedProminent).tint(.green).controlSize(.mini)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .background(Color.green.opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.28), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if displayedHistory.isEmpty {
+                Text((store.history.isEmpty && store.totalIndexedCount == 0) ? "暂无记录，截屏或录屏后自动出现在这里" : "没有匹配的记录").font(.system(size: 11)).foregroundColor(.secondary).padding(.vertical, 6)
             } else {
                 VStack(spacing: 5) {
-                    ForEach(filteredHistory.prefix(12)) { item in historyRow(item) }
+                    ForEach(displayedHistory.prefix(12)) { item in historyRow(item) }
                 }
             }
         }.modifier(PanelCard())
@@ -279,6 +331,12 @@ struct ControlPanelView: View {
                     if let cat = item.category, !cat.isEmpty {
                         Text(cat).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 4.5).padding(.vertical, 1)
                             .background(Color.accentColor.opacity(0.14)).foregroundColor(.accentColor).clipShape(Capsule())
+                    }
+                    if (item.sensitive_count ?? 0) > 0 {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(.orange)
+                            .help("含 \(item.sensitive_count ?? 0) 处敏感信息，可在更多菜单一键脱敏复制")
                     }
                     Text(item.display_title?.isEmpty == false ? item.display_title! : item.fileName)
                         .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle)
@@ -298,6 +356,9 @@ struct ControlPanelView: View {
                 }
                 rowBtn("folder", "在访达定位") { store.revealFile(path: item.path) }
                 Menu {
+                    if isImg {
+                        Button("一键脱敏复制") { store.redactAndCopyImage(path: item.path) }
+                    }
                     Button("用系统默认程序打开") { SystemHardware.openFile(path: item.path) }
                     Button("重新离线识别命名") { store.reanalyzeHistoryItem(item) }
                     Divider()
@@ -309,7 +370,7 @@ struct ControlPanelView: View {
         .padding(.horizontal, 6).padding(.vertical, 5)
         .background(Color.primary.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 8))
         .onDrag {
-            let url = URL(fileURLWithPath: item.path)
+            let url = URL(fileURLWithPath: store.resolveCurrentPath(item.path))
             return NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
         }
         .help("\(item.fileName)\n按住可直接拖拽到微信、飞书或 AI 对话框")
@@ -384,6 +445,21 @@ struct ControlPanelView: View {
                     ForEach(CaptureNamingStyle.allCases) { Text($0.displayName).tag($0) }
                 }.pickerStyle(.segmented).controlSize(.small)
                 Button("打开旧文件批量整理与一键撤销…") { dismissPanel(); store.openBatchOrganizer() }.buttonStyle(.bordered).controlSize(.small)
+            }.modifier(PanelCard())
+
+            VStack(alignment: .leading, spacing: 7) {
+                Label("AI Agent 零常驻 MCP 神经桥", systemImage: "point.3.connected.trianglepath.dotted").font(.system(size: 12, weight: .semibold))
+                Text("通过 --mcp 按需标准输入输出通信，平时零后台常驻进程；支持 Claude Code / Cursor / Codex / Antigravity 直连检索屏幕记忆与素材篮。")
+                    .font(.system(size: 10.5)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button {
+                        store.copyMCPConfigSnippet()
+                    } label: {
+                        Label("一键复制 MCP 配置", systemImage: "doc.on.doc")
+                    }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Spacer()
+                    Text("参数: --mcp").font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary)
+                }
             }.modifier(PanelCard())
 
             VStack(alignment: .leading, spacing: 7) {
@@ -490,6 +566,7 @@ struct ControlPanelView: View {
 
     private func metaLine(_ item: HistoryItem) -> String {
         var parts: [String] = []
+        if let cents = item.amount_cents { parts.append("¥\(ControlCenterStore.formatYuan(cents))") }
         if let app = item.app_name, !app.isEmpty { parts.append(app) }
         if let dur = item.duration_secs { parts.append(ControlCenterStore.formatDuration(dur)) }
         if let cd = item.content_date, !cd.isEmpty { parts.append(cd) }

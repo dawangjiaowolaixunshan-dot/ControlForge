@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -39,6 +40,25 @@ public static class NativeMethods
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_format_capture_filename_json([MarshalAs(UnmanagedType.LPUTF8Str)] string inputJson);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_export_basket_json([MarshalAs(UnmanagedType.LPUTF8Str)] string inputJson);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_batch_rename_json([MarshalAs(UnmanagedType.LPUTF8Str)] string inputJson);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_search_history_json(byte[] queryJson);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_get_basket_json();
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_save_basket_json(byte[] basketJson);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_update_capture_metadata_json(byte[] payloadJson);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_export_reimbursement_json(byte[] inputJson);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_export_bug_report_json(byte[] inputJson);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern int cf_run_mcp_stdio();
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)] public static extern IntPtr cf_run_cli_json(byte[] argsJson);
+
+    public static byte[] ToUtf8NullTerminated(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return [0];
+        int len = Encoding.UTF8.GetByteCount(text);
+        var buf = new byte[len + 1];
+        _ = Encoding.UTF8.GetBytes(text, 0, text.Length, buf, 0);
+        buf[len] = 0;
+        return buf;
+    }
 
     public static string CallRustJson(Func<IntPtr> nativeCall)
     {
@@ -83,6 +103,31 @@ public sealed class RustCoreBridge
     public CaptureAnalysisResponse AnalyzeTextLayout(TextLayoutAnalysisRequest req) => CallJson(req, NativeMethods.cf_analyze_text_layout_json, m => new CaptureAnalysisResponse { Ok = false, Message = m });
     public CaptureAnalysisResponse AnalyzeVideoFrames(VideoFramesAnalysisRequest req) => CallJson(req, NativeMethods.cf_analyze_video_frames_json, m => new CaptureAnalysisResponse { Ok = false, Message = m });
     public FormatFilenameResponse FormatCaptureFilename(FormatFilenameRequest req) => CallJson(req, NativeMethods.cf_format_capture_filename_json, m => new FormatFilenameResponse { Ok = false, Message = m });
+    public HistorySearchResponse SearchHistory(HistorySearchRequest req) => CallJson(req, NativeMethods.cf_search_history_json, m => new HistorySearchResponse { Ok = false, Message = m });
+    public UpdateMetadataResponse UpdateCaptureMetadata(UpdateCaptureMetadataRequest req) => CallJson(req, NativeMethods.cf_update_capture_metadata_json, m => new UpdateMetadataResponse { Ok = false, Message = m });
+    public BasicOperationResponse SavePersistedBasket(IReadOnlyList<BasketPersistItem> items) => CallJson(new { items }, NativeMethods.cf_save_basket_json, m => new BasicOperationResponse { Ok = false, Message = m });
+    public ReimbursementExportResponse ExportReimbursementPack(object payload) => CallJson(payload, NativeMethods.cf_export_reimbursement_json, m => new ReimbursementExportResponse { Ok = false, Message = m });
+    public BugReportExportResponse ExportBugReport(object payload) => CallJson(payload, NativeMethods.cf_export_bug_report_json, m => new BugReportExportResponse { Ok = false, Message = m });
+
+    public BasketStateResponse LoadPersistedBasket()
+    {
+        string raw = NativeMethods.CallRustJson(NativeMethods.cf_get_basket_json);
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                var items = JsonSerializer.Deserialize<List<BasketPersistItem>>(raw, JsonOptions) ?? [];
+                return new BasketStateResponse { Ok = true, Items = items };
+            }
+            return JsonSerializer.Deserialize<BasketStateResponse>(raw, JsonOptions)
+                ?? new BasketStateResponse { Ok = false, Message = "核心返回的素材篮 JSON 为空对象" };
+        }
+        catch (Exception ex)
+        {
+            return new BasketStateResponse { Ok = false, Message = $"解析素材篮 JSON 失败: {ex.Message}" };
+        }
+    }
 
     public static string CallJsonEndpoint(object payload, Func<string, IntPtr> fn)
     {
@@ -90,7 +135,17 @@ public sealed class RustCoreBridge
         return NativeMethods.CallRustJson(() => fn(json));
     }
 
+    public static string CallJsonEndpoint(object payload, Func<byte[], IntPtr> fn)
+    {
+        string json = JsonSerializer.Serialize(payload, JsonOptions);
+        byte[] utf8 = NativeMethods.ToUtf8NullTerminated(json);
+        return NativeMethods.CallRustJson(() => fn(utf8));
+    }
+
     private static T CallJson<T>(object payload, Func<string, IntPtr> fn, Func<string, T> fallback)
+        => Deserialize(CallJsonEndpoint(payload, fn), fallback);
+
+    private static T CallJson<T>(object payload, Func<byte[], IntPtr> fn, Func<string, T> fallback)
         => Deserialize(CallJsonEndpoint(payload, fn), fallback);
 
     private static T Call<T>(Func<IntPtr> fn, Func<string, T> fallback)

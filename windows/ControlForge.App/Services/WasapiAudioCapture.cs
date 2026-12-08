@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 using ControlForge.App.Bridge;
@@ -9,6 +10,7 @@ public sealed class WasapiAudioCapture : IDisposable
 {
     private readonly bool _isLoopback;
     private readonly object _sync = new();
+    private readonly StreamingStereo48kResampler _defaultResampler = new();
     private MediaInterop.IMMDeviceEnumerator? _enumerator;
     private MediaInterop.IMMDevice? _device;
     private MediaInterop.IAudioClient? _audioClient;
@@ -69,6 +71,7 @@ public sealed class WasapiAudioCapture : IDisposable
                 hr = _audioClient.Start();
                 if (hr < 0) return Fail($"启动 WASAPI 采集流失败 (0x{hr:X8})", out errorMessage);
 
+                _defaultResampler.Reset();
                 _isActive = true; errorMessage = null; return true;
             }
             catch (Exception ex) { return Fail($"WASAPI 初始化异常：{ex.Message}", out errorMessage); }
@@ -76,8 +79,11 @@ public sealed class WasapiAudioCapture : IDisposable
         }
     }
 
-    public byte[] ReadAvailablePcm48kStereo16()
+    public byte[] ReadAvailablePcm48kStereo16() => ReadAvailablePcm48kStereo16(_defaultResampler);
+
+    public byte[] ReadAvailablePcm48kStereo16(StreamingStereo48kResampler resampler)
     {
+        ArgumentNullException.ThrowIfNull(resampler);
         lock (_sync)
         {
             if (!_isActive || _captureClient is null) return [];
@@ -95,26 +101,26 @@ public sealed class WasapiAudioCapture : IDisposable
                 if (hr == MediaInterop.AUDCLNT_E_DEVICE_INVALIDATED) { DeviceLost = true; StopAndReleaseLocked(); break; }
                 if (hr < 0 || framesToRead == 0) break;
 
+                byte[]? rentedRaw = null;
                 try
                 {
-                    if ((flags & MediaInterop.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                    int bytes = checked((int)framesToRead * blockAlign);
+                    if (bytes > 0)
                     {
-                        int bytes = AudioPcmMixer.EstimateResampledFrameCount(checked((int)framesToRead), DeviceFormat.SampleRate) * AudioPcmMixer.TargetBytesPerFrame;
-                        if (bytes > 0) stream.Write(new byte[bytes]);
-                    }
-                    else
-                    {
-                        int bytes = checked((int)framesToRead * blockAlign);
-                        if (bytes > 0)
-                        {
-                            var raw = new byte[bytes];
-                            Marshal.Copy(dataPtr, raw, 0, bytes);
-                            byte[] norm = AudioPcmMixer.ConvertToStereo48kPcm16(raw, DeviceFormat);
-                            if (norm.Length > 0) stream.Write(norm);
-                        }
+                        rentedRaw = ArrayPool<byte>.Shared.Rent(bytes);
+                        if ((flags & MediaInterop.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                            Array.Clear(rentedRaw, 0, bytes);
+                        else
+                            Marshal.Copy(dataPtr, rentedRaw, 0, bytes);
+
+                        resampler.ConvertToStereo48kPcm16(rentedRaw.AsSpan(0, bytes), DeviceFormat, stream);
                     }
                 }
-                finally { _ = _captureClient.ReleaseBuffer(framesToRead); }
+                finally
+                {
+                    if (rentedRaw is not null) ArrayPool<byte>.Shared.Return(rentedRaw);
+                    _ = _captureClient.ReleaseBuffer(framesToRead);
+                }
             }
             return stream.Length > 0 ? stream.ToArray() : [];
         }

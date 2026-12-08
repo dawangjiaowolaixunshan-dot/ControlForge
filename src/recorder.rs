@@ -72,7 +72,7 @@ mod macos_engine {
     use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -103,7 +103,7 @@ mod macos_engine {
     }
 
     pub struct RecorderEngine {
-        inner: Arc<Mutex<Inner>>,
+        inner: Arc<(Mutex<Inner>, Condvar)>,
         spawner: SpawnFn,
         graceful_timeout: Duration,
         startup_probe_delay: Duration,
@@ -120,15 +120,22 @@ mod macos_engine {
         }
 
         pub fn with_custom_spawner(spawner: SpawnFn, graceful_timeout: Duration, startup_probe_delay: Duration, start_watchdog: bool) -> Self {
-            let inner = Arc::new(Mutex::new(Inner::new()));
+            let inner = Arc::new((Mutex::new(Inner::new()), Condvar::new()));
             if start_watchdog {
                 let weak = Arc::downgrade(&inner);
                 let _ = thread::Builder::new().name("controlforge-watchdog".into()).spawn(move || loop {
-                    thread::sleep(Duration::from_millis(250));
                     let Some(arc) = weak.upgrade() else { break };
-                    let mut g = arc.lock().unwrap_or_else(|e| e.into_inner());
+                    let (lock, cvar) = &*arc;
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while g.phase != RecorderPhase::Recording && !g.shutdown_flag {
+                        g = cvar.wait(g).unwrap_or_else(|e| e.into_inner());
+                    }
                     if g.shutdown_flag { break; }
                     Self::poll_locked(&mut g);
+                    if g.phase == RecorderPhase::Recording && !g.shutdown_flag {
+                        let (ng, _) = cvar.wait_timeout(g, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner());
+                        drop(ng);
+                    }
                 });
             }
             Self { inner, spawner, graceful_timeout, startup_probe_delay }
@@ -166,10 +173,10 @@ mod macos_engine {
         }
 
         #[cfg(test)]
-        pub fn poll_now(&self) { Self::poll_locked(&mut self.inner.lock().unwrap_or_else(|e| e.into_inner())); }
+        pub fn poll_now(&self) { Self::poll_locked(&mut self.inner.0.lock().unwrap_or_else(|e| e.into_inner())); }
 
         pub fn snapshot(&self, detect_external: bool) -> RecorderStateSnapshot {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             Self::poll_locked(&mut g);
             let own_pid = g.pid;
             let mut snap = RecorderStateSnapshot {
@@ -186,16 +193,20 @@ mod macos_engine {
         }
 
         pub fn start_fullscreen(&self, dir: &str, with_mic: bool, show_clicks: bool) -> Result<RecorderStateSnapshot, String> {
-            self.start_internal("fullscreen", None, dir, with_mic, show_clicks)
+            self.start_fullscreen_on_display(1, dir, with_mic, show_clicks)
+        }
+
+        pub fn start_fullscreen_on_display(&self, display_index: u32, dir: &str, with_mic: bool, show_clicks: bool) -> Result<RecorderStateSnapshot, String> {
+            self.start_internal("fullscreen", None, display_index.max(1), dir, with_mic, show_clicks)
         }
 
         pub fn start_region(&self, rect: CaptureRect, dir: &str, with_mic: bool, show_clicks: bool) -> Result<RecorderStateSnapshot, String> {
             if !rect.is_valid() { return Err("选区面积过小（宽高至少需 16 像素），请重新框选".into()); }
-            self.start_internal("region", Some(rect), dir, with_mic, show_clicks)
+            self.start_internal("region", Some(rect), 1, dir, with_mic, show_clicks)
         }
 
-        fn start_internal(&self, mode: &str, region: Option<CaptureRect>, dir: &str, with_mic: bool, show_clicks: bool) -> Result<RecorderStateSnapshot, String> {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_internal(&self, mode: &str, region: Option<CaptureRect>, display_index: u32, dir: &str, with_mic: bool, show_clicks: bool) -> Result<RecorderStateSnapshot, String> {
+            let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             Self::poll_locked(&mut g);
             if matches!(g.phase, RecorderPhase::Recording | RecorderPhase::Stopping) {
                 return Err("当前正在录屏中，请先停止后再发起新录制".into());
@@ -208,7 +219,7 @@ mod macos_engine {
             if show_clicks { args.push("-k".into()); }
             match region {
                 Some(r) => args.extend(["-R".into(), format!("{},{},{},{}", r.x, r.y, r.width, r.height)]),
-                None => args.extend(["-D".into(), "1".into()]),
+                None => args.extend(["-D".into(), display_index.max(1).to_string()]),
             }
             args.push(target.to_string_lossy().into());
 
@@ -229,6 +240,7 @@ mod macos_engine {
             g.started_epoch = Some(now_epoch_secs()); g.elapsed_secs = 0;
             g.with_mic = with_mic; g.show_clicks = show_clicks; g.region = region; g.last_error = None;
             drop(g);
+            self.inner.1.notify_one();
             Ok(self.snapshot(false))
         }
 
@@ -243,7 +255,7 @@ mod macos_engine {
 
         pub fn stop(&self) -> Result<RecordingFinishOutcome, String> {
             let (mut child, pid, out_path, mode, duration_secs) = {
-                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
                 Self::poll_locked(&mut g);
                 if g.phase != RecorderPhase::Recording { return Err("当前没有正在进行的录屏".into()); }
                 g.phase = RecorderPhase::Stopping;
@@ -271,17 +283,19 @@ mod macos_engine {
                 }
             }
             let final_path = out_path.filter(|_| size_bytes > 0).map(|p| p.to_string_lossy().to_string());
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             g.clear_active(); g.phase = RecorderPhase::Idle;
             g.last_error = final_path.is_none().then(|| "录屏已停止，但未生成有效视频文件（可能被系统拦截或录制时间过短）".into());
             if let Some(ref p) = final_path { g.last_finished_path = Some(p.clone()); }
+            drop(g);
+            self.inner.1.notify_all();
             Ok(RecordingFinishOutcome { path: final_path, size_bytes, duration_secs, mode, forced_kill })
         }
 
         pub fn emergency_reset(&self, kill_system_stuck: bool) -> (bool, usize) {
             let mut killed_own = false;
             let own_pid = {
-                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
                 let pid = g.pid;
                 if let Some(mut ch) = g.child.take() {
                     if let Some(p) = pid { unsafe { kill(p as i32, SIGKILL); } }
@@ -291,11 +305,16 @@ mod macos_engine {
                 g.clear_active(); g.phase = RecorderPhase::Idle; g.last_error = None;
                 pid
             };
+            self.inner.1.notify_all();
             (killed_own, if kill_system_stuck { force_kill_external_capture_processes(own_pid) } else { 0 })
         }
 
         pub fn shutdown(&self) {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).shutdown_flag = true;
+            {
+                let mut g = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.shutdown_flag = true;
+            }
+            self.inner.1.notify_all();
             let _ = self.stop();
             let _ = self.emergency_reset(false);
         }
@@ -311,6 +330,7 @@ mod stub_engine {
         pub fn new() -> Self { Self }
         pub fn snapshot(&self, _: bool) -> RecorderStateSnapshot { RecorderStateSnapshot::idle() }
         pub fn start_fullscreen(&self, _: &str, _: bool, _: bool) -> Result<RecorderStateSnapshot, String> { Err("该操作在 Windows 端由原生录制服务处理".into()) }
+        pub fn start_fullscreen_on_display(&self, _: u32, _: &str, _: bool, _: bool) -> Result<RecorderStateSnapshot, String> { Err("该操作在 Windows 端由原生录制服务处理".into()) }
         pub fn start_region(&self, rect: CaptureRect, _: &str, _: bool, _: bool) -> Result<RecorderStateSnapshot, String> {
             if !rect.is_valid() { return Err("选区面积过小（宽高至少需 16 像素），请重新框选".into()); }
             Err("该操作在 Windows 端由原生录制服务处理".into())

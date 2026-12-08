@@ -212,15 +212,20 @@ final class RecordingHUDController {
 
     private func position(_ p: NSPanel) {
         guard let primary = NSScreen.screens.first else { return }
-        let vis = (NSScreen.main ?? primary).visibleFrame
+        let mouseScreen = DisplayCoordinateMapper.screenContainingMouse()
         let (pw, ph) = (p.frame.width, p.frame.height)
         if let r = store.recorder.region {
             let bottomY = primary.frame.height - CGFloat(r.y) - CGFloat(r.height)
             let topY = primary.frame.height - CGFloat(r.y)
+            let regionRect = NSRect(x: CGFloat(r.x), y: bottomY, width: CGFloat(r.width), height: CGFloat(r.height))
+            let vis = (NSScreen.screens.first(where: { $0.frame.intersects(regionRect) }) ?? mouseScreen).visibleFrame
             let cx = min(max(CGFloat(r.x) + CGFloat(r.width) / 2 - pw / 2, vis.minX + 10), vis.maxX - pw - 10)
             if bottomY - ph - 12 >= vis.minY + 6 { p.setFrameOrigin(NSPoint(x: round(cx), y: round(bottomY - ph - 12))); return }
             if topY + 12 + ph <= vis.maxY - 6 { p.setFrameOrigin(NSPoint(x: round(cx), y: round(topY + 12))); return }
+            p.setFrameOrigin(NSPoint(x: round(vis.maxX - pw - 14), y: round(vis.maxY - ph - 8)))
+            return
         }
+        let vis = mouseScreen.visibleFrame
         p.setFrameOrigin(NSPoint(x: round(vis.maxX - pw - 14), y: round(vis.maxY - ph - 8)))
     }
 
@@ -274,9 +279,8 @@ final class FeedbackHUDController {
             self.panel = np; return np
         }()
         p.contentViewController = host; p.setContentSize(size)
-        if let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-            p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 14), y: round(vis.maxY - size.height - 50)))
-        }
+        let vis = DisplayCoordinateMapper.screenContainingMouse().visibleFrame
+        p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 14), y: round(vis.maxY - size.height - 50)))
         p.orderFrontRegardless()
         let w = DispatchWorkItem { [weak self] in self?.panel?.orderOut(nil) }
         hideWork = w
@@ -298,47 +302,120 @@ private struct FeedbackHUDView: View {
     }
 }
 
-/// 截屏后 3 秒快捷轻浮条：不抢焦点，一键涂鸦/钉屏/秒识字/进素材篮/定位/撤回删图，悬停自动暂停倒计时
+/// 截屏后 3 秒快捷轻浮条：不抢焦点，一键涂鸦/钉屏/秒识字/脱敏/扫码/进素材篮/定位/撤回删图，支持缩略图直拖，悬停自动暂停倒计时
+@MainActor
+private final class QuickCaptureBarModel: ObservableObject {
+    @Published var imagePath: String = ""
+    @Published var thumb: NSImage?
+    @Published var sensitiveBoxes: [SensitiveBox] = []
+    @Published var qrCodes: [DetectedQRCode] = []
+}
+
 @MainActor
 final class QuickCaptureBarController {
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
     private var isHovered = false
     private let store: ControlCenterStore
+    private let model = QuickCaptureBarModel()
+    private var currentImagePath: String?
+    private var currentSensitiveBoxes: [SensitiveBox] = []
+    private var currentQRCodes: [DetectedQRCode] = []
 
     init(store: ControlCenterStore) { self.store = store }
 
+    private func desiredSize() -> NSSize {
+        let extraW: CGFloat = (currentSensitiveBoxes.isEmpty ? 0 : 52) + (currentQRCodes.isEmpty ? 0 : 48)
+        return NSSize(width: 392 + extraW, height: 64)
+    }
+
     func show(imagePath: String) {
         hideWork?.cancel(); isHovered = false
-        let thumb = NSImage(contentsOfFile: imagePath)
-        let view = QuickCaptureBarView(
-            thumb: thumb,
-            onHover: { [weak self] h in self?.handleHover(h) },
-            onAnnotate: { [weak self] in self?.hide(); self?.store.annotateExistingImage(path: imagePath, dismissPanel: {}) },
-            onPin: { [weak self] in self?.hide(); self?.store.pinImage(path: imagePath) },
-            onOCR: { [weak self] in self?.hide(); self?.store.ocrExistingImage(path: imagePath) },
-            onBasket: { [weak self] in
-                self?.store.addBasketItem(path: imagePath, kind: "screenshot", note: "", durationSecs: nil)
-                self?.store.showToast("已加入 AI Agent 素材篮 ✓", kind: .success, hud: true)
-                self?.hide()
-            },
-            onReveal: { [weak self] in self?.hide(); self?.store.revealFile(path: imagePath) },
-            onDelete: { [weak self] in self?.hide(); self?.store.deleteHistoryItem(path: imagePath, deleteFile: true) },
-            onClose: { [weak self] in self?.hide() }
-        )
-        let size = NSSize(width: 392, height: 64)
+        currentImagePath = imagePath
+        currentSensitiveBoxes = []
+        currentQRCodes = []
+        model.imagePath = imagePath
+        model.thumb = NSImage(contentsOfFile: imagePath)
+        model.sensitiveBoxes = []
+        model.qrCodes = []
+
+        let size = desiredSize()
         let p = panel ?? {
+            let view = QuickCaptureBarView(
+                model: model,
+                resolvePath: { [weak self] raw in self?.store.resolveCurrentPath(raw) ?? raw },
+                onHover: { [weak self] h in self?.handleHover(h) },
+                onAnnotate: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.annotateExistingImage(path: path, dismissPanel: {})
+                },
+                onPin: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.pinImage(path: path)
+                },
+                onOCR: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.ocrExistingImage(path: path)
+                },
+                onRedact: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.redactAndCopyImage(path: path)
+                },
+                onQR: { [weak self] in
+                    guard let qr = self?.currentQRCodes.first else { return }
+                    if !qr.isPaymentLike { self?.hide() }
+                    self?.store.handleQRCodeAction(qr)
+                },
+                onBasket: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.store.addBasketItem(path: path, kind: "screenshot", note: "", durationSecs: nil)
+                    self?.store.showToast("已加入 AI Agent 素材篮 ✓", kind: .success, hud: true)
+                    self?.hide()
+                },
+                onReveal: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.revealFile(path: path)
+                },
+                onDelete: { [weak self] in
+                    guard let path = self?.currentImagePath else { return }
+                    self?.hide(); self?.store.deleteHistoryItem(path: path, deleteFile: true)
+                },
+                onClose: { [weak self] in self?.hide() }
+            )
             let np = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             np.isOpaque = false; np.backgroundColor = .clear; np.hasShadow = true; np.level = .statusBar
             np.hidesOnDeactivate = false; np.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            np.contentViewController = NSHostingController(rootView: view)
             self.panel = np; return np
         }()
-        p.contentViewController = NSHostingController(rootView: view); p.setContentSize(size)
-        if let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-            p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 16), y: round(vis.minY + 18)))
-        }
+        p.setContentSize(size)
+        let vis = DisplayCoordinateMapper.screenContainingMouse().visibleFrame
+        p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 16), y: round(vis.minY + 18)))
         p.orderFrontRegardless()
         scheduleAutoHide(4.5)
+    }
+
+    func updateAnalysis(for imagePath: String, sensitiveBoxes: [SensitiveBox], qrCodes: [DetectedQRCode]) {
+        guard let p = panel, p.isVisible, let cur = currentImagePath else { return }
+        let resolvedCur = store.resolveCurrentPath(cur)
+        let resolvedNew = store.resolveCurrentPath(imagePath)
+        guard resolvedCur == resolvedNew || cur == imagePath else { return }
+
+        currentImagePath = imagePath
+        currentSensitiveBoxes = sensitiveBoxes
+        currentQRCodes = qrCodes
+        model.imagePath = imagePath
+        if model.thumb == nil { model.thumb = NSImage(contentsOfFile: resolvedNew) }
+        model.sensitiveBoxes = sensitiveBoxes
+        model.qrCodes = qrCodes
+
+        let newSize = desiredSize()
+        if abs(p.frame.width - newSize.width) > 1 {
+            let rightEdge = p.frame.maxX
+            let y = p.frame.origin.y
+            p.setContentSize(newSize)
+            p.setFrameOrigin(NSPoint(x: round(rightEdge - newSize.width), y: round(y)))
+        }
     }
 
     private func handleHover(_ hovering: Bool) {
@@ -354,20 +431,32 @@ final class QuickCaptureBarController {
 }
 
 private struct QuickCaptureBarView: View {
-    let thumb: NSImage?
+    @ObservedObject var model: QuickCaptureBarModel
+    let resolvePath: (String) -> String
     let onHover: (Bool) -> Void
-    let onAnnotate, onPin, onOCR, onBasket, onReveal, onDelete, onClose: () -> Void
+    let onAnnotate, onPin, onOCR, onRedact, onQR, onBasket, onReveal, onDelete, onClose: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            if let thumb {
+            if let thumb = model.thumb {
                 Image(nsImage: thumb).resizable().scaledToFill().frame(width: 52, height: 42).clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    .onDrag {
+                        let url = URL(fileURLWithPath: resolvePath(model.imagePath))
+                        return NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+                    }
+                    .help("按住缩略图可直接拖拽到微信、飞书或 AI 对话框")
             }
             HStack(spacing: 4) {
                 quickBtn("涂鸦", "pencil.and.outline", .pink, onAnnotate)
                 quickBtn("钉屏", "pin.fill", .orange, onPin)
                 quickBtn("识字", "text.viewfinder", .blue, onOCR)
+                if !model.sensitiveBoxes.isEmpty {
+                    quickBtn("脱敏(\(model.sensitiveBoxes.count))", "shield.lefthalf.filled", .orange, highlight: true, width: 48, onRedact)
+                }
+                if let qr = model.qrCodes.first {
+                    quickBtn("扫码", "qrcode.viewfinder", .cyan, highlight: qr.isPaymentLike, width: 44, onQR)
+                }
                 quickBtn("入篮", "tray.and.arrow.down.fill", .purple, onBasket)
                 quickBtn("定位", "folder", .gray, onReveal)
                 quickBtn("删除", "trash", .red, onDelete)
@@ -381,12 +470,16 @@ private struct QuickCaptureBarView: View {
         .onHover(perform: onHover)
     }
 
-    private func quickBtn(_ title: String, _ icon: String, _ tint: Color, _ action: @escaping () -> Void) -> some View {
+    private func quickBtn(_ title: String, _ icon: String, _ tint: Color, highlight: Bool = false, width: CGFloat = 44, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.system(size: 12.5, weight: .semibold)).foregroundColor(tint)
-                Text(title).font(.system(size: 9.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
-            }.frame(width: 44, height: 42).background(Color.white.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(title).font(.system(size: 9.5, weight: highlight ? .semibold : .medium)).foregroundColor(.white.opacity(0.95)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(width: width, height: 42)
+            .background(highlight ? tint.opacity(0.24) : Color.white.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(highlight ? tint.opacity(0.65) : Color.clear, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
     }
 }

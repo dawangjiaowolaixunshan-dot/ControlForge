@@ -8,17 +8,30 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::analyzer::{
-    analyze_text_layout_json, analyze_video_frames_json, clean_spoken_note, format_capture_filename_json,
-    format_suggested_filename, parse_date_from_filename, protect_windows_reserved_stem, sanitize_title,
-    CaptureNamingStyle, CaptureSourceKind,
+    analyze_text_layout_json, analyze_video_frames_json, build_logical_rows, clean_spoken_note,
+    detect_sensitive_boxes, format_capture_filename_json, format_suggested_filename,
+    parse_date_from_filename, protect_windows_reserved_stem, sanitize_title, CaptureNamingStyle,
+    CaptureSourceKind, OcrTextBlock,
 };
-use crate::bundle::{batch_rename_json, export_basket_json};
-use crate::config::{default_dirs_for_platform, default_state_file_for_macos, default_state_file_for_windows, AppConfig, CaptureRecord, StateStore};
+use crate::bundle::{
+    batch_rename_json, export_basket_json, export_bug_report_json, export_reimbursement_pack_json,
+    fast_copy_or_link,
+};
+use crate::config::{
+    default_dirs_for_platform, default_state_file_for_macos, default_state_file_for_windows,
+    AppConfig, BasketItem, CaptureRecord, StateStore,
+};
 use crate::json::{json_f64, parse_json, JsonValue};
+use crate::mcp::{handle_mcp_request, run_cli_json};
 use crate::platform::{datetime_to_epoch_secs, epoch_secs_to_datetime, is_leap_year, DateTimeParts};
 use crate::recorder::{CaptureRect, RecorderEngine};
 #[cfg(target_os = "macos")] use crate::recorder::{RecorderPhase, SpawnFn};
-use crate::{cf_analyze_text_layout_json, cf_analyze_video_frames_json, cf_batch_rename_json, cf_export_basket_json, cf_format_capture_filename_json, cf_string_free};
+use crate::{
+    cf_analyze_text_layout_json, cf_analyze_video_frames_json, cf_batch_rename_json,
+    cf_export_basket_json, cf_export_bug_report_json, cf_export_reimbursement_json,
+    cf_format_capture_filename_json, cf_get_basket_json, cf_run_cli_json, cf_save_basket_json,
+    cf_search_history_json, cf_string_free, cf_update_capture_metadata_json,
+};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -63,7 +76,13 @@ fn state_store_persistence_legacy_and_metadata() {
     store.config.apply_json_patch(r#"{"auto_copy_screenshot":false,"record_microphone":true,"auto_analyze_capture":false,"rename_analyzed_files":false,"naming_style":"content_date_first","recording_preset":"high"}"#).unwrap();
     let old = dir.join("截屏_20261207_131200.png").to_string_lossy().to_string();
     let new_p = dir.join("2026-12-01_发票_京东_328元.png").to_string_lossy().to_string();
-    store.push_record(CaptureRecord { id: "shot-1".into(), kind: "screenshot".into(), mode: "region".into(), path: old.clone(), created_at_epoch: 1796620320, size_bytes: 1024, duration_secs: None, display_title: None, content_date: None, category: None, app_name: None, summary: None });
+    store.push_record(CaptureRecord {
+        id: "shot-1".into(), kind: "screenshot".into(), mode: "region".into(), path: old.clone(),
+        created_at_epoch: 1796620320, size_bytes: 1024, duration_secs: None,
+        display_title: None, content_date: None, category: None, app_name: None, summary: None,
+        ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
+        storyboard_path: None, keyframe_timeline: None,
+    });
     assert!(store.update_record_metadata(&old, Some(&new_p), Some(2048), Some("京东_328元".into()), Some("2026-12-01".into()), Some("发票".into()), Some("Chrome".into()), Some("电子发票".into())).unwrap());
     assert!(!store.update_record_metadata("/tmp/missing.png", None, None, None, None, None, None, None).unwrap());
     let re = StateStore::load_from_path(sf, &dir);
@@ -238,5 +257,349 @@ fn shared_basket_export_and_batch_rename_undo() {
     let un = parse_json(&batch_rename_json(&undo_req).unwrap()).unwrap();
     assert_eq!(un.get("succeeded").and_then(JsonValue::as_u64), Some(1));
     assert!(f1.exists() && !target.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn make_record(id: &str, path: &str, epoch: u64) -> CaptureRecord {
+    CaptureRecord {
+        id: id.into(), kind: "screenshot".into(), mode: "region".into(), path: path.into(),
+        created_at_epoch: epoch, size_bytes: 512, duration_secs: None,
+        display_title: None, content_date: None, category: None, app_name: None, summary: None,
+        ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
+        storyboard_path: None, keyframe_timeline: None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recorder_condvar_watchdog_and_display_index() {
+    let dir = temp_dir("rec_v6");
+    let ds = dir.to_str().unwrap();
+    let captured_args = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cap_clone = Arc::clone(&captured_args);
+
+    let sp: SpawnFn = Arc::new(move |args| {
+        *cap_clone.lock().unwrap() = args.to_vec();
+        let out = args.last().cloned().unwrap();
+        Command::new("/bin/sh")
+            .args(["-c", &format!("sleep 0.15; printf 'DONE' > \"{out}\"; exit 0")])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|e| e.to_string())
+    });
+
+    // 开启 Condvar 看门狗，验证自动巡检收尾与关闭零卡死
+    let eng = RecorderEngine::with_custom_spawner(sp, Duration::from_millis(800), Duration::from_millis(40), true);
+    assert_eq!(eng.start_fullscreen_on_display(2, ds, false, false).unwrap().phase, RecorderPhase::Recording);
+    {
+        let args = captured_args.lock().unwrap();
+        assert!(args.windows(2).any(|w| w == ["-D", "2"]));
+    }
+    thread::sleep(Duration::from_millis(450));
+    let snap = eng.snapshot(false);
+    assert_eq!(snap.phase, RecorderPhase::Idle);
+    assert!(snap.last_finished_path.is_some());
+    eng.shutdown();
+
+    // display_index == 0 回落为 1
+    let captured_args2 = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cap2 = Arc::clone(&captured_args2);
+    let sp2: SpawnFn = Arc::new(move |args| {
+        *cap2.lock().unwrap() = args.to_vec();
+        Command::new("/bin/sh").args(["-c", "sleep 0.2"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())
+    });
+    let eng2 = RecorderEngine::with_custom_spawner(sp2, Duration::from_millis(300), Duration::from_millis(30), true);
+    let _ = eng2.start_fullscreen_on_display(0, ds, false, false).unwrap();
+    assert!(captured_args2.lock().unwrap().windows(2).any(|w| w == ["-D", "1"]));
+    eng2.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn analyzer_columns_sensitive_boxes_and_finance_fields() {
+    // 1. 分栏 w 拆分：左右两栏间隔 > 2.2 * h 时必须拆行，相邻近词则合并
+    let row_blocks = vec![
+        OcrTextBlock { text: "左栏联系人".into(), x: 0.05, y: 0.80, w: 0.12, h: 0.03, confidence: 0.98 },
+        OcrTextBlock { text: "张三".into(), x: 0.18, y: 0.80, w: 0.05, h: 0.03, confidence: 0.98 },
+        OcrTextBlock { text: "右栏聊天正文内容".into(), x: 0.45, y: 0.80, w: 0.30, h: 0.03, confidence: 0.98 },
+    ];
+    let rows = build_logical_rows(&row_blocks);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, "左栏联系人 张三");
+    assert_eq!(rows[1].text, "右栏聊天正文内容");
+
+    // 2. 9 类敏感信息检测 + 字符宽权重子串插值 + 仅标 secret 值区间
+    let sens_blocks = vec![
+        OcrTextBlock { text: "联系手机：138 1234 5678 非手机号138123456789".into(), x: 0.1, y: 0.90, w: 0.8, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "身份证：11010119900307123X".into(), x: 0.1, y: 0.82, w: 0.6, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "卡号 6222 0202 0001 2348 错卡 6222020200012349".into(), x: 0.1, y: 0.74, w: 0.8, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "纳税人识别号：91330100MA27ABCD12".into(), x: 0.1, y: 0.66, w: 0.7, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "KEY: sk-proj-abcdefghijklmnop1234".into(), x: 0.1, y: 0.58, w: 0.7, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "PASSWORD=MySuperSecret99".into(), x: 0.1, y: 0.50, w: 0.6, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "内网 192.168.10.25 公网 8.8.8.8".into(), x: 0.1, y: 0.42, w: 0.6, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "邮箱：alice.chen@example.com".into(), x: 0.1, y: 0.34, w: 0.6, h: 0.03, confidence: 0.99 },
+        OcrTextBlock { text: "订单号：ORD2026120800001234".into(), x: 0.1, y: 0.26, w: 0.6, h: 0.03, confidence: 0.99 },
+    ];
+    let boxes = detect_sensitive_boxes(&sens_blocks);
+    let kinds: Vec<&str> = boxes.iter().map(|b| b.kind.as_str()).collect();
+    for expected in ["phone", "id_card", "bank_card", "tax_id", "api_key", "secret", "private_ip", "email", "order_no"] {
+        assert!(kinds.contains(&expected), "缺少敏感类型: {expected}, 实际: {kinds:?}");
+    }
+    // 验证排除了 12 位纯数字误报为手机 & 公网 IP & Luhn 错卡
+    assert_eq!(boxes.iter().filter(|b| b.kind == "phone").count(), 1);
+    assert_eq!(boxes.iter().filter(|b| b.kind == "bank_card").count(), 1);
+    assert_eq!(boxes.iter().filter(|b| b.kind == "private_ip").count(), 1);
+    // 验证 PASSWORD=MySuperSecret99 仅标值区间（x 明显大于 block.x 0.1）
+    let sec_box = boxes.iter().find(|b| b.kind == "secret").unwrap();
+    assert!(sec_box.x > 0.1 + 0.15, "secret 框应跳过键名，实际 x={}", sec_box.x);
+    // 验证按 y 降序排列
+    assert!(boxes.windows(2).all(|w| w[0].y >= w[1].y));
+
+    // 3. 金额(分) + 发票号 + ocr_text + 视频帧聚合
+    let e = ep(2026, 12, 8, 10, 0);
+    let inv_json = analyze_text_layout_json(&format!(
+        r#"{{"original_filename":"shot.png","captured_epoch":{e},"blocks":[
+            {{"text":"浙江增值税电子普通发票","x":0.3,"y":0.85,"w":0.4,"h":0.04}},
+            {{"text":"发票号码：24332000001234567890","x":0.6,"y":0.78,"w":0.3,"h":0.03}},
+            {{"text":"价税合计（小写）¥1,280.50","x":0.6,"y":0.35,"w":0.3,"h":0.03}}
+        ]}}"#
+    )).unwrap();
+    let inv = parse_json(&inv_json).unwrap();
+    assert_eq!(inv.get("amount_cents").and_then(JsonValue::as_i64), Some(128050));
+    assert_eq!(str_of(&inv, "invoice_no"), Some("24332000001234567890"));
+    assert!(str_of(&inv, "ocr_text").unwrap().contains("发票号码"));
+
+    let vid_json = analyze_video_frames_json(&format!(
+        r#"{{"original_filename":"rec.mov","captured_epoch":{e},"frames":[
+            {{"weight":2,"blocks":[{{"text":"电子发票","x":0.2,"y":0.8,"w":0.3,"h":0.04}},{{"text":"发票号码：887766554433","x":0.2,"y":0.7,"w":0.4,"h":0.03}},{{"text":"价税合计 ¥36.50","x":0.2,"y":0.6,"w":0.3,"h":0.03}},{{"text":"邮箱：ops@demo.io","x":0.2,"y":0.5,"w":0.4,"h":0.03}}]}}
+        ]}}"#
+    )).unwrap();
+    let vid = parse_json(&vid_json).unwrap();
+    assert_eq!(vid.get("amount_cents").and_then(JsonValue::as_i64), Some(3650));
+    assert_eq!(str_of(&vid, "invoice_no"), Some("887766554433"));
+    assert_eq!(vid.get("sensitive_boxes").and_then(JsonValue::as_array).map(|a| a.len()), Some(1));
+}
+
+#[test]
+fn config_5000_index_basket_and_search_dedup() {
+    let dir = temp_dir("cfg_v6");
+    let sf = dir.join("state.json");
+    let mut store = StateStore::load_from_path(sf.clone(), &dir);
+
+    // 1. 突破 30 条上限，写入 45 条
+    for idx in 1..=45u64 {
+        let mut rec = make_record(&format!("id-{idx}"), &format!("/tmp/cap_{idx}.png"), 1_796_000_000 + idx);
+        rec.display_title = Some(format!("项目记录_{idx}"));
+        rec.category = Some(if idx % 3 == 0 { "报错" } else { "代码" }.into());
+        rec.content_date = Some("2026-12-08".into());
+        rec.ocr_text = Some(format!("OCR 内容第 {idx} 条 网关日志"));
+        store.push_record(rec);
+    }
+    assert_eq!(store.history.len(), 30);
+    assert_eq!(store.full_history.len(), 45);
+    assert!(dir.join("history_index.jsonl").exists());
+
+    // 2. 发票重复校验 + 跨 30 条更新元数据
+    let mut inv1 = make_record("inv-1", "/tmp/inv1.png", 1_796_100_001);
+    inv1.category = Some("发票".into());
+    inv1.display_title = Some("阿里云发票".into());
+    inv1.content_date = Some("2026-12-01".into());
+    inv1.amount_cents = Some(128050);
+    inv1.invoice_no = Some("INV202612010001".into());
+    store.push_record(inv1);
+
+    let mut inv2 = make_record("inv-2", "/tmp/inv2.png", 1_796_100_002);
+    inv2.category = Some("发票".into());
+    inv2.display_title = Some("阿里云发票重复截图".into());
+    inv2.content_date = Some("2026-12-01".into());
+    inv2.amount_cents = Some(128050);
+    inv2.invoice_no = Some("INV202612010001".into());
+    store.push_record(inv2);
+
+    let mut inv3 = make_record("inv-3", "/tmp/inv3.png", 1_796_100_003);
+    inv3.category = Some("付款".into());
+    inv3.display_title = Some("星巴克咖啡".into());
+    inv3.content_date = Some("2026-12-05".into());
+    inv3.amount_cents = Some(3650);
+    store.push_record(inv3);
+
+    // 3. BasketItem 持久化
+    store.basket.push(BasketItem {
+        id: "b1".into(), source_path: "/tmp/inv1.png".into(), kind: "screenshot".into(),
+        note: "差旅凭证".into(), duration_secs: None, display_title: Some("阿里云".into()),
+        category: Some("发票".into()), content_date: Some("2026-12-01".into()),
+        captured_at: None, app_name: Some("Chrome".into()), summary: None,
+        ocr_text: Some("价税合计 1280.50".into()), redacted_path: None,
+        storyboard_path: None, keyframe_timeline: None,
+    });
+    store.save().unwrap();
+
+    // 重新从磁盘加载验证 48 条全量索引与篮子完整恢复
+    let reloaded = StateStore::load_from_path(sf, &dir);
+    assert_eq!(reloaded.history.len(), 30);
+    assert_eq!(reloaded.full_history.len(), 48);
+    assert_eq!(reloaded.basket.len(), 1);
+    assert_eq!(reloaded.basket[0].note, "差旅凭证");
+
+    // 4. 多关键词 AND 检索 + 按月过滤 + 发票去重统计
+    let s1 = parse_json(&reloaded.search_history("项目记录_5 网关", Some("代码"), Some("2026-12"), None, 10)).unwrap();
+    assert_eq!(s1.get("matched_count").and_then(JsonValue::as_u64), Some(1));
+
+    let s2 = parse_json(&reloaded.search_history("", None, Some("2026-12"), None, 50)).unwrap();
+    assert_eq!(s2.get("invoice_count").and_then(JsonValue::as_u64), Some(3));
+    assert_eq!(s2.get("duplicate_invoice_count").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(s2.get("total_amount_cents").and_then(JsonValue::as_i64), Some(128050 + 3650));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bundle_fast_link_storyboard_reimbursement_and_bug_report() {
+    let dir = temp_dir("bundle_v6");
+    let raw_img = dir.join("raw.png");
+    let red_img = dir.join("raw_redacted.png");
+    let sb_img = dir.join("storyboard.png");
+    let rec_mov = dir.join("bug.mov");
+    fs::write(&raw_img, b"RAW_SECRET_PNG").unwrap();
+    fs::write(&red_img, b"REDACTED_PNG").unwrap();
+    fs::write(&sb_img, b"STORYBOARD_PNG").unwrap();
+    fs::write(&rec_mov, b"VIDEO_BYTES").unwrap();
+
+    // 1. fast_copy_or_link
+    let link_dst = dir.join("fast_copy.png");
+    let mode = fast_copy_or_link(&raw_img, &link_dst).unwrap();
+    assert!(matches!(mode, "clonefile" | "hard_link" | "copy"));
+    assert_eq!(fs::read(&link_dst).unwrap(), b"RAW_SECRET_PNG");
+
+    // 2. export_basket_json: safe_redact + storyboard + timeline + ocr_text
+    let basket_req = format!(
+        r#"{{"base_dir":{},"safe_redact":true,"items":[{{"source_path":{},"redacted_path":{},"storyboard_path":{},"kind":"recording","duration_secs":42,"app_name":"VSCode","display_title":"网关超时","ocr_text":"504 Gateway Timeout","keyframe_timeline":"00:05 点击提交 -> 00:12 报错 504"}}]}}"#,
+        crate::json::json_str(&dir.to_string_lossy()),
+        crate::json::json_str(&raw_img.to_string_lossy()),
+        crate::json::json_str(&red_img.to_string_lossy()),
+        crate::json::json_str(&sb_img.to_string_lossy()),
+    );
+    let b_out = parse_json(&export_basket_json(&basket_req).unwrap()).unwrap();
+    let b_dir = Path::new(str_of(&b_out, "bundle_dir").unwrap());
+    assert!(b_dir.join("keyframes").join("01_故事板.png").exists());
+    let manifest_txt = fs::read_to_string(str_of(&b_out, "manifest_path").unwrap()).unwrap();
+    assert!(manifest_txt.contains(env!("CARGO_PKG_VERSION")));
+    assert!(manifest_txt.contains("504 Gateway Timeout"));
+    assert!(b_out.get("link_modes").is_some());
+
+    // 3. export_reimbursement_pack_json: 日期排序 + UTF-8 BOM + 重复校验
+    let reimb_req = format!(
+        r#"{{"base_dir":{},"title":"2026-12差旅报销","items":[
+            {{"source_path":{},"content_date":"2026-12-05","category":"付款","display_title":"星巴克","amount_cents":3650}},
+            {{"source_path":{},"content_date":"2026-12-01","category":"发票","display_title":"阿里云","amount_cents":128050,"invoice_no":"INV-001"}},
+            {{"source_path":{},"content_date":"2026-12-01","category":"发票","display_title":"阿里云重复","amount_cents":128050,"invoice_no":"INV-001"}}
+        ]}}"#,
+        crate::json::json_str(&dir.to_string_lossy()),
+        crate::json::json_str(&raw_img.to_string_lossy()),
+        crate::json::json_str(&red_img.to_string_lossy()),
+        crate::json::json_str(&raw_img.to_string_lossy()),
+    );
+    let r_out = parse_json(&export_reimbursement_pack_json(&reimb_req).unwrap()).unwrap();
+    assert_eq!(r_out.get("item_count").and_then(JsonValue::as_u64), Some(3));
+    assert_eq!(r_out.get("unique_count").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(r_out.get("duplicate_count").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(r_out.get("total_amount_cents").and_then(JsonValue::as_i64), Some(131700));
+    let csv_bytes = fs::read(str_of(&r_out, "csv_path").unwrap()).unwrap();
+    assert!(csv_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+    // 4. export_bug_report_json
+    let bug_req = format!(
+        r#"{{"base_dir":{},"title":"登录超时排查","safe_redact":true,"items":[{{"source_path":{},"redacted_path":{},"storyboard_path":{},"kind":"recording","app_name":"Chrome","captured_at":"2026-12-08 11:20","ocr_text":"Error: 504 Gateway Timeout","keyframe_timeline":"00:02 点击登录 -> 00:08 504报错"}}]}}"#,
+        crate::json::json_str(&dir.to_string_lossy()),
+        crate::json::json_str(&rec_mov.to_string_lossy()),
+        crate::json::json_str(&red_img.to_string_lossy()),
+        crate::json::json_str(&sb_img.to_string_lossy()),
+    );
+    let bug_out = parse_json(&export_bug_report_json(&bug_req).unwrap()).unwrap();
+    assert_eq!(bug_out.get("item_count").and_then(JsonValue::as_u64), Some(1));
+    assert!(Path::new(str_of(&bug_out, "report_path").unwrap()).exists());
+    assert!(str_of(&bug_out, "markdown").unwrap().contains("504 Gateway Timeout"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_jsonrpc_cli_and_new_c_abi() {
+    let dir = temp_dir("mcp_v6");
+    let shot = dir.join("demo.png");
+    fs::write(&shot, b"PNG_BYTES").unwrap();
+
+    let sf = dir.join("state.json");
+    let mut store = StateStore::load_from_path(sf, &dir);
+    let mut rec = make_record("r1", &shot.to_string_lossy(), 1_796_800_000);
+    rec.category = Some("发票".into());
+    rec.display_title = Some("腾讯云服务器".into());
+    rec.content_date = Some("2026-12-08".into());
+    rec.amount_cents = Some(9900);
+    rec.invoice_no = Some("TX2026120801".into());
+    store.push_record(rec);
+    store.basket.push(BasketItem {
+        id: "b1".into(), source_path: shot.to_string_lossy().into(), kind: "screenshot".into(),
+        note: "核心报错截图".into(), duration_secs: None, display_title: Some("腾讯云".into()),
+        category: Some("发票".into()), content_date: Some("2026-12-08".into()),
+        captured_at: None, app_name: Some("Chrome".into()), summary: None,
+        ocr_text: Some("Error 502 Bad Gateway".into()), redacted_path: None,
+        storyboard_path: None, keyframe_timeline: None,
+    });
+    let store_mtx = std::sync::Mutex::new(store);
+
+    // 1. MCP initialize / notifications / ping / tools/list / tools/call / resources
+    let init_resp = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap()).unwrap();
+    assert_eq!(str_of(init_resp.get("result").unwrap(), "protocolVersion"), Some("2024-11-05"));
+    assert!(handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+    assert!(handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).is_some());
+
+    let tools_resp = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap()).unwrap();
+    let tools = tools_resp.get("result").unwrap().get("tools").unwrap().as_array().unwrap();
+    assert_eq!(tools.len(), 6);
+
+    let call_latest = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_latest_capture","arguments":{}}}"#).unwrap()).unwrap();
+    assert!(call_latest.get("result").unwrap().get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap().contains("腾讯云服务器"));
+
+    let res_list = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#).unwrap()).unwrap();
+    assert_eq!(res_list.get("result").unwrap().get("resources").unwrap().as_array().unwrap().len(), 2);
+
+    let res_read = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"controlforge://basket"}}"#).unwrap()).unwrap();
+    assert!(res_read.get("result").unwrap().get("contents").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap().contains("核心报错截图"));
+
+    let parse_err = parse_json(&handle_mcp_request(&store_mtx, "{bad_json").unwrap()).unwrap();
+    assert_eq!(parse_err.get("error").unwrap().get("code").and_then(JsonValue::as_i64), Some(-32700));
+
+    let method_err = parse_json(&handle_mcp_request(&store_mtx, r#"{"jsonrpc":"2.0","id":7,"method":"unknown/op"}"#).unwrap()).unwrap();
+    assert_eq!(method_err.get("error").unwrap().get("code").and_then(JsonValue::as_i64), Some(-32601));
+
+    // 2. CLI 子命令
+    let cli_inv = parse_json(&run_cli_json(&store_mtx, r#"{"argv":["invoices","--month","2026-12"]}"#).unwrap()).unwrap();
+    assert_eq!(cli_inv.get("total_amount_cents").and_then(JsonValue::as_i64), Some(9900));
+
+    let cli_cfg = parse_json(&run_cli_json(&store_mtx, r#"{"command":"mcp-config","binary_path":"/usr/local/bin/controlforge"}"#).unwrap()).unwrap();
+    assert!(str_of(&cli_cfg, "mcp_config_json").unwrap().contains("--mcp"));
+
+    let cli_bug = parse_json(&run_cli_json(&store_mtx, &format!(r#"{{"command":"bug-report","base_dir":{},"title":"CLI测试单"}}"#, crate::json::json_str(&dir.to_string_lossy()))).unwrap()).unwrap();
+    assert_eq!(cli_bug.get("item_count").and_then(JsonValue::as_u64), Some(1));
+
+    // 3. 新增 C ABI 端点空指针保护 & 正常调用
+    unsafe {
+        for ptr in [
+            cf_search_history_json(std::ptr::null()),
+            cf_save_basket_json(std::ptr::null()),
+            cf_update_capture_metadata_json(std::ptr::null()),
+            cf_export_reimbursement_json(std::ptr::null()),
+            cf_export_bug_report_json(std::ptr::null()),
+            cf_run_cli_json(std::ptr::null()),
+        ] {
+            assert_eq!(parse_json(&read_free(ptr)).unwrap().get("ok").and_then(JsonValue::as_bool), Some(false));
+        }
+        let basket_ok = parse_json(&read_free(cf_get_basket_json())).unwrap();
+        assert_eq!(basket_ok.get("ok").and_then(JsonValue::as_bool), Some(true));
+        let cli_c = CString::new(r#"{"command":"mcp-config"}"#).unwrap();
+        let cli_res = parse_json(&read_free(cf_run_cli_json(cli_c.as_ptr()))).unwrap();
+        assert_eq!(cli_res.get("ok").and_then(JsonValue::as_bool), Some(true));
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

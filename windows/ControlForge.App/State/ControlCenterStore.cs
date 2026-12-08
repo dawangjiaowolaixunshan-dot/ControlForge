@@ -114,6 +114,179 @@ public sealed class ControlCenterStore(RustCoreBridge bridge) : INotifyPropertyC
     public CaptureAnalysisResponse AnalyzeVideoFrames(VideoFramesAnalysisRequest req) => _bridge.AnalyzeVideoFrames(req);
     public FormatFilenameResponse FormatCaptureFilename(FormatFilenameRequest req) => _bridge.FormatCaptureFilename(req);
 
+    public bool UpdateRecordingPreset(string preset)
+    {
+        string normalized = string.IsNullOrWhiteSpace(preset) ? "balanced" : preset.Trim();
+        return UpdateConfig(new AppConfigPatch { RecordingPreset = normalized }, $"录屏画质预设已切换为 {normalized}");
+    }
+
+    public Task<HistorySearchResponse> SearchHistoryAsync(string? query = null, string? category = null, string? kind = null, string? dateFrom = null, string? dateTo = null, int? limit = null)
+        => SearchHistoryAsync(new HistorySearchRequest
+        {
+            Query = NullIfEmpty(query),
+            Category = NullIfEmpty(category),
+            Kind = NullIfEmpty(kind),
+            DateFrom = NullIfEmpty(dateFrom),
+            DateTo = NullIfEmpty(dateTo),
+            Limit = limit
+        });
+
+    public async Task<HistorySearchResponse> SearchHistoryAsync(HistorySearchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        HistorySearchResponse resp = await Task.Run(() => _bridge.SearchHistory(request)).ConfigureAwait(false);
+        if (!resp.Ok && !string.IsNullOrWhiteSpace(resp.Message)) SetStatus(resp.Message!);
+        return resp;
+    }
+
+    public bool LoadPersistedBasket() => WithBusy(() =>
+    {
+        BasketStateResponse resp = _bridge.LoadPersistedBasket();
+        if (!resp.Ok)
+        {
+            StatusMessage = resp.Message ?? "读取持久化素材篮失败";
+            return false;
+        }
+
+        List<BasketPersistItem> persisted = resp.Items ?? [];
+        RunOnUiThread(() =>
+        {
+            VideoBasket.Clear();
+            foreach (BasketPersistItem it in persisted)
+            {
+                if (string.IsNullOrWhiteSpace(it.SourcePath)) continue;
+                VideoBasket.Add(new VideoBasketItem
+                {
+                    Id = string.IsNullOrWhiteSpace(it.Id) ? Guid.NewGuid().ToString() : it.Id,
+                    SourcePath = it.SourcePath,
+                    Kind = string.IsNullOrWhiteSpace(it.Kind) ? "screenshot" : it.Kind,
+                    Note = it.Note ?? string.Empty,
+                    DurationSecs = it.DurationSecs,
+                    DisplayTitle = NullIfEmpty(it.DisplayTitle),
+                    Category = NullIfEmpty(it.Category),
+                    ContentDate = NullIfEmpty(it.ContentDate),
+                    CapturedAt = NullIfEmpty(it.CapturedAt),
+                    AppName = NullIfEmpty(it.AppName),
+                    Summary = NullIfEmpty(it.Summary)
+                });
+            }
+            RaiseBasketChanged();
+            SyncHistoryBasketFlags();
+        });
+        StatusMessage = persisted.Count == 0 ? "素材篮为空" : $"已恢复 {VideoBasket.Count} 项素材篮记录";
+        return true;
+    });
+
+    public bool SavePersistedBasket() => WithBusy(() =>
+    {
+        List<BasketPersistItem> items = VideoBasket.Select(it => new BasketPersistItem
+        {
+            Id = it.Id,
+            SourcePath = it.SourcePath,
+            Kind = it.Kind,
+            Note = it.Note,
+            DurationSecs = it.DurationSecs,
+            DisplayTitle = NullIfEmpty(it.DisplayTitle),
+            Category = NullIfEmpty(it.Category),
+            ContentDate = NullIfEmpty(it.ContentDate),
+            CapturedAt = NullIfEmpty(it.CapturedAt),
+            AppName = NullIfEmpty(it.AppName),
+            Summary = NullIfEmpty(it.Summary)
+        }).ToList();
+
+        BasicOperationResponse resp = _bridge.SavePersistedBasket(items);
+        StatusMessage = resp.Ok ? (resp.Message ?? $"已保存 {items.Count} 项素材篮") : (resp.Message ?? "保存素材篮失败");
+        return resp.Ok;
+    });
+
+    public ReimbursementExportResponse ExportReimbursementPack(string? outputDir = null, IReadOnlyList<string>? paths = null)
+    {
+        IsBusy = true;
+        try
+        {
+            string baseDir = string.IsNullOrWhiteSpace(outputDir)
+                ? RecordingService.ResolveRecordingDirectory(Config.RecordingDir)
+                : outputDir.Trim();
+            Directory.CreateDirectory(baseDir);
+
+            List<string> targetPaths = paths is not null
+                ? paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList()
+                : VideoBasket.Select(x => x.SourcePath).Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+
+            var resp = _bridge.ExportReimbursementPack(new { base_dir = baseDir, paths = targetPaths });
+            StatusMessage = resp.Ok
+                ? (resp.Message ?? $"已导出报销清单（{resp.InvoiceCount} 张发票）")
+                : (resp.Message ?? "导出报销清单失败");
+            return resp;
+        }
+        catch (Exception ex)
+        {
+            string msg = $"导出报销清单异常：{ex.Message}";
+            StatusMessage = msg;
+            return new ReimbursementExportResponse { Ok = false, Message = msg };
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public BugReportExportResponse ExportBugReport(string? title = null, string? description = null, string? outputDir = null, IReadOnlyList<string>? paths = null)
+    {
+        IsBusy = true;
+        try
+        {
+            string baseDir = string.IsNullOrWhiteSpace(outputDir)
+                ? RecordingService.ResolveRecordingDirectory(Config.RecordingDir)
+                : outputDir.Trim();
+            Directory.CreateDirectory(baseDir);
+
+            object payload = paths is not null
+                ? new
+                {
+                    base_dir = baseDir,
+                    title = NullIfEmpty(title),
+                    description = NullIfEmpty(description),
+                    paths = paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList()
+                }
+                : new
+                {
+                    base_dir = baseDir,
+                    title = NullIfEmpty(title),
+                    description = NullIfEmpty(description),
+                    items = VideoBasket.Select(it => new
+                    {
+                        source_path = it.SourcePath,
+                        kind = it.Kind,
+                        note = it.Note,
+                        duration_secs = it.DurationSecs,
+                        display_title = it.DisplayTitle,
+                        category = it.Category,
+                        content_date = it.ContentDate,
+                        captured_at = it.CapturedAt,
+                        app_name = it.AppName,
+                        summary = it.Summary
+                    }).ToList()
+                };
+
+            var resp = _bridge.ExportBugReport(payload);
+            StatusMessage = resp.Ok
+                ? (resp.Message ?? $"已导出故障复现包（{resp.ItemCount} 项素材）")
+                : (resp.Message ?? "导出故障复现包失败");
+            return resp;
+        }
+        catch (Exception ex)
+        {
+            string msg = $"导出故障复现包异常：{ex.Message}";
+            StatusMessage = msg;
+            return new BugReportExportResponse { Ok = false, Message = msg };
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     public void ApplyCaptureAnalysisResult(string oldPath, string? newPath, CaptureAnalysisResponse result, ulong capturedEpoch = 0)
     {
         if (string.IsNullOrWhiteSpace(oldPath)) return;

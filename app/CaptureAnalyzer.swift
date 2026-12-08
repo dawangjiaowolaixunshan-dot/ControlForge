@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import Vision
@@ -42,6 +43,37 @@ enum CaptureSourceKind: String {
     }
 }
 
+struct SensitiveBox: Codable, Equatable, Identifiable {
+    var id: String { "\(kind)_\(Int(x * 1000))_\(Int(y * 1000))_\(Int(w * 1000))" }
+    let kind: String
+    let label: String
+    let maskedPreview: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+
+    enum CodingKeys: String, CodingKey {
+        case kind, label
+        case maskedPreview = "masked_preview"
+        case x, y, w, h
+    }
+}
+
+struct DetectedQRCode: Equatable, Identifiable {
+    var id: String { payload }
+    let payload: String
+    let isURL: Bool
+    let isPaymentLike: Bool
+}
+
+enum RedactionStyle: String, CaseIterable, Identifiable {
+    case mosaic = "马赛克"
+    case blur = "高斯模糊"
+    case blackout = "密文黑条"
+    var id: String { rawValue }
+}
+
 struct CaptureAnalysisResult: Equatable {
     let displayTitle: String
     let category: String
@@ -53,6 +85,51 @@ struct CaptureAnalysisResult: Equatable {
     let confidence: Double
     let shouldRename: Bool
     let suggestedFileName: String
+    let sensitiveBoxes: [SensitiveBox]
+    let ocrText: String
+    let amountCents: Int64?
+    let invoiceNo: String?
+    let qrCodes: [DetectedQRCode]
+    let storyboardPath: String?
+    let keyframeTimeline: String?
+
+    init(
+        displayTitle: String,
+        category: String,
+        appName: String?,
+        windowTitle: String?,
+        capturedDate: Date,
+        contentDate: String?,
+        summary: String,
+        confidence: Double,
+        shouldRename: Bool,
+        suggestedFileName: String,
+        sensitiveBoxes: [SensitiveBox] = [],
+        ocrText: String = "",
+        amountCents: Int64? = nil,
+        invoiceNo: String? = nil,
+        qrCodes: [DetectedQRCode] = [],
+        storyboardPath: String? = nil,
+        keyframeTimeline: String? = nil
+    ) {
+        self.displayTitle = displayTitle
+        self.category = category
+        self.appName = appName
+        self.windowTitle = windowTitle
+        self.capturedDate = capturedDate
+        self.contentDate = contentDate
+        self.summary = summary
+        self.confidence = confidence
+        self.shouldRename = shouldRename
+        self.suggestedFileName = suggestedFileName
+        self.sensitiveBoxes = sensitiveBoxes
+        self.ocrText = ocrText
+        self.amountCents = amountCents
+        self.invoiceNo = invoiceNo
+        self.qrCodes = qrCodes
+        self.storyboardPath = storyboardPath
+        self.keyframeTimeline = keyframeTimeline
+    }
 }
 
 // MARK: - macOS 前景窗口上下文采集与录屏追踪
@@ -108,6 +185,13 @@ final class RecordingContextTracker {
 enum CaptureAnalyzer {
     private static let supportedImageExts: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "tiff", "bmp"]
     private static let supportedVideoExts: Set<String> = ["mov", "mp4", "m4v"]
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private struct VideoKeyframe {
+        let timeSec: Double
+        let image: CGImage
+        let previewText: String
+    }
 
     static func isSupportedMedia(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -132,10 +216,27 @@ enum CaptureAnalyzer {
         return vals?.creationDate ?? vals?.contentModificationDate ?? Date()
     }
 
-    private static func visionExtract(cgImage: CGImage) -> (blocks: [[String: Any]], barcodes: [[String: Any]], hasQR: Bool, stddev: Double) {
+    private static func appSupportSubdir(_ name: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let dir = base.appendingPathComponent("ControlForge/\(name)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func writePNG(cgImage: CGImage, to url: URL) -> Bool {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    private static func visionExtract(cgImage: CGImage) -> (blocks: [[String: Any]], barcodes: [[String: Any]], hasQR: Bool, qrCodes: [DetectedQRCode], stddev: Double) {
         var blocks: [[String: Any]] = []
         var barcodes: [[String: Any]] = []
         var hasQR = false
+        var qrCodes: [DetectedQRCode] = []
+        var seenPayloads: Set<String> = []
 
         let textReq = VNRecognizeTextRequest()
         textReq.recognitionLevel = .accurate; textReq.usesLanguageCorrection = true; textReq.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
@@ -155,8 +256,16 @@ enum CaptureAnalyzer {
             let b = obs.boundingBox
             barcodes.append(["w": b.width, "h": b.height, "confidence": Double(obs.confidence)])
             if obs.symbology == .qr { hasQR = true }
+            if let rawPayload = obs.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawPayload.isEmpty, seenPayloads.insert(rawPayload).inserted {
+                let lower = rawPayload.lowercased()
+                let isURL = lower.hasPrefix("http://") || lower.hasPrefix("https://")
+                let payHints = ["wxp://", "alipays://", "qr.alipay", "tenpay", "pay"]
+                let isPaymentLike = payHints.contains { lower.contains($0) }
+                qrCodes.append(DetectedQRCode(payload: rawPayload, isURL: isURL, isPaymentLike: isPaymentLike))
+            }
         }
-        return (blocks, barcodes, hasQR, grayscaleStdDev(cgImage))
+        return (blocks, barcodes, hasQR, qrCodes, grayscaleStdDev(cgImage))
     }
 
     private static func frameLuma8x8(_ cg: CGImage) -> [UInt8] {
@@ -198,48 +307,348 @@ enum CaptureAnalyzer {
         if let note = spokenNote, !note.isEmpty { base["spoken_note"] = note }
 
         let dict: [String: Any]?
+        var qrCodes: [DetectedQRCode] = []
+        var storyboardPath: String?
+        var keyframeTimeline: String?
+
         if supportedVideoExts.contains(url.pathExtension.lowercased()) {
-            base["frames"] = extractVideoFramesPayload(url: url)
+            let vid = extractVideoFramesPayload(url: url)
+            base["frames"] = vid.payloads
+            qrCodes = vid.qrCodes
+            if !vid.keyframes.isEmpty {
+                storyboardPath = renderStoryboardContactSheet(keyframes: vid.keyframes, videoURL: url)
+                keyframeTimeline = vid.keyframes.map { kf in
+                    let preview = kf.previewText.isEmpty ? "画面变化" : kf.previewText
+                    return "[\(formatTimestamp(kf.timeSec))] \(preview)"
+                }.joined(separator: "\n")
+            }
             dict = callRust(cf_analyze_video_frames_json, payload: base)
         } else if let src = CGImageSourceCreateWithURL(url as CFURL, nil), let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
             let v = visionExtract(cgImage: cg)
+            qrCodes = v.qrCodes
             base["blocks"] = v.blocks; base["barcodes"] = v.barcodes; base["has_qr_code"] = v.hasQR
             base["image_stats"] = ["grayscale_stddev": v.stddev]
             dict = callRust(cf_analyze_text_layout_json, payload: base)
         } else {
             dict = nil
         }
-        return parseResult(dict, fallbackURL: url, capturedDate: date, sourceKind: sourceKind)
+        return parseResult(
+            dict,
+            fallbackURL: url,
+            capturedDate: date,
+            sourceKind: sourceKind,
+            qrCodes: qrCodes,
+            storyboardPath: storyboardPath,
+            keyframeTimeline: keyframeTimeline
+        )
     }
 
-    private static func extractVideoFramesPayload(url: URL) -> [[String: Any]] {
+    /// 单次轻量扫描图片：返回敏感框、OCR 全文与二维码列表
+    static func quickScanImage(at url: URL) -> (sensitiveBoxes: [SensitiveBox], ocrText: String, qrCodes: [DetectedQRCode]) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            return ([], "", [])
+        }
+        let v = visionExtract(cgImage: cg)
+        let date = resolveCapturedDate(for: url)
+        let payload: [String: Any] = [
+            "original_filename": url.lastPathComponent,
+            "source_kind": CaptureSourceKind.infer(fromFileURL: url).rustValue,
+            "captured_epoch": Int64(date.timeIntervalSince1970),
+            "tz_offset_secs": TimeZone.current.secondsFromGMT(for: date),
+            "naming_style": CaptureNamingStyle.dateFirst.rawValue,
+            "blocks": v.blocks,
+            "barcodes": v.barcodes,
+            "has_qr_code": v.hasQR,
+            "image_stats": ["grayscale_stddev": v.stddev],
+        ]
+        guard let dict = callRust(cf_analyze_text_layout_json, payload: payload),
+              dict["ok"] as? Bool == true else {
+            let fallbackText = v.blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            return ([], fallbackText, v.qrCodes)
+        }
+        let boxes = parseSensitiveBoxes(dict["sensitive_boxes"])
+        let ocrText = dict["ocr_text"] as? String ?? ""
+        return (boxes, ocrText, v.qrCodes)
+    }
+
+    /// 局部无损脱敏渲染：仅在命中敏感矩形内应用马赛克/高斯模糊/密文黑条，其余像素 100% 保留
+    static func renderRedactedCopy(from sourcePath: String, boxes: [SensitiveBox], style: RedactionStyle = .mosaic, saveToPath: String? = nil) -> String? {
+        let srcURL = URL(fileURLWithPath: sourcePath)
+        guard let src = CGImageSourceCreateWithURL(srcURL as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            return nil
+        }
+        let imgW = cg.width, imgH = cg.height
+        guard imgW > 0, imgH > 0,
+              let ctx = CGContext(
+                data: nil,
+                width: imgW,
+                height: imgH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+
+        let fullRect = CGRect(x: 0, y: 0, width: imgW, height: imgH)
+        ctx.draw(cg, in: fullRect)
+
+        let scaleFactor = max(1.0, min(CGFloat(imgW) / 1000.0, 2.8))
+        var filteredCG: CGImage?
+        if !boxes.isEmpty && style != .blackout {
+            let ci = CIImage(cgImage: cg)
+            switch style {
+            case .mosaic:
+                if let f = CIFilter(name: "CIPixellate") {
+                    f.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+                    f.setValue(max(12.0, round(22.0 * scaleFactor)), forKey: kCIInputScaleKey)
+                    if let out = f.outputImage?.cropped(to: ci.extent) {
+                        filteredCG = ciContext.createCGImage(out, from: ci.extent)
+                    }
+                }
+            case .blur:
+                if let f = CIFilter(name: "CIGaussianBlur") {
+                    f.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+                    f.setValue(max(12.0, round(18.0 * scaleFactor)), forKey: kCIInputRadiusKey)
+                    if let out = f.outputImage?.cropped(to: ci.extent) {
+                        filteredCG = ciContext.createCGImage(out, from: ci.extent)
+                    }
+                }
+            case .blackout:
+                break
+            }
+        }
+
+        // Vision 与未翻转 CGContext 的 y 轴均以左下角为原点，归一化坐标可直接乘宽高映射
+        for box in boxes {
+            let rawRect = CGRect(
+                x: box.x * Double(imgW),
+                y: box.y * Double(imgH),
+                width: box.w * Double(imgW),
+                height: box.h * Double(imgH)
+            )
+            let r = rawRect.intersection(fullRect)
+            guard !r.isNull, r.width >= 2, r.height >= 2 else { continue }
+            let rad = min(round(4.0 * scaleFactor), min(r.width, r.height) * 0.25)
+            let clipPath = CGPath(roundedRect: r, cornerWidth: rad, cornerHeight: rad, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(clipPath)
+            ctx.clip()
+            switch style {
+            case .mosaic, .blur:
+                if let filteredCG {
+                    ctx.draw(filteredCG, in: fullRect)
+                } else {
+                    ctx.setFillColor(CGColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1))
+                    ctx.fill(r)
+                }
+            case .blackout:
+                ctx.setFillColor(CGColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1))
+                ctx.fill(r)
+            }
+            ctx.restoreGState()
+        }
+
+        guard let outCG = ctx.makeImage() else { return nil }
+        let outURL: URL
+        if let custom = saveToPath, !custom.isEmpty {
+            outURL = URL(fileURLWithPath: custom)
+        } else {
+            let base = srcURL.deletingPathExtension().lastPathComponent
+            outURL = appSupportSubdir("redacted").appendingPathComponent("\(base)_已脱敏.png")
+        }
+        return writePNG(cgImage: outCG, to: outURL) ? outURL.path : nil
+    }
+
+    private static func formatTimestamp(_ sec: Double) -> String {
+        let total = max(0, Int(round(sec)))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private static func summarizeFrameText(_ blocks: [[String: Any]]) -> String {
+        let sorted = blocks.sorted {
+            let y0 = ($0["y"] as? Double ?? 0)
+            let y1 = ($1["y"] as? Double ?? 0)
+            if abs(y0 - y1) > 0.02 { return y0 > y1 }
+            return ($0["x"] as? Double ?? 0) < ($1["x"] as? Double ?? 0)
+        }
+        var picked: [String] = []
+        for b in sorted {
+            guard let t = (b["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  t.count >= 2 else { continue }
+            picked.append(t)
+            if picked.joined(separator: " ").count >= 34 || picked.count >= 2 { break }
+        }
+        let joined = picked.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if joined.count > 40 { return String(joined.prefix(39)) + "…" }
+        return joined
+    }
+
+    private static func extractVideoFramesPayload(url: URL) -> (payloads: [[String: Any]], keyframes: [VideoKeyframe], qrCodes: [DetectedQRCode]) {
         let asset = AVURLAsset(url: url)
         let dur = CMTimeGetSeconds(asset.duration)
-        guard dur.isFinite, dur > 0 else { return [] }
+        guard dur.isFinite, dur > 0 else { return ([], [], []) }
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 1280, height: 1280)
         let ratios: [Double] = dur < 8 ? [0.15, 0.5, 0.85] : (dur < 30 ? [0.1, 0.3, 0.5, 0.7, 0.9] : [0.08, 0.22, 0.38, 0.54, 0.70, 0.86, 0.95])
-        var frames: [[String: Any]] = []
+        var payloads: [[String: Any]] = []
+        var keyframes: [VideoKeyframe] = []
+        var qrCodes: [DetectedQRCode] = []
+        var seenQR: Set<String> = []
         var prevLuma: [UInt8]?
         for r in ratios {
-            guard let cg = try? gen.copyCGImage(at: CMTime(seconds: dur * r, preferredTimescale: 600), actualTime: nil) else { continue }
+            var actual = CMTime.zero
+            guard let cg = try? gen.copyCGImage(at: CMTime(seconds: dur * r, preferredTimescale: 600), actualTime: &actual) else { continue }
             let luma = frameLuma8x8(cg)
-            if let prev = prevLuma, frameMAD(prev, luma) < 6.0, !frames.isEmpty {
-                frames[frames.count - 1]["weight"] = (frames[frames.count - 1]["weight"] as? Int ?? 1) + 1
+            if let prev = prevLuma, frameMAD(prev, luma) < 6.0, !payloads.isEmpty {
+                payloads[payloads.count - 1]["weight"] = (payloads[payloads.count - 1]["weight"] as? Int ?? 1) + 1
                 continue
             }
             prevLuma = luma
             let v = visionExtract(cgImage: cg)
-            frames.append(["weight": 1, "blocks": v.blocks, "barcodes": v.barcodes, "has_qr_code": v.hasQR, "image_stats": ["grayscale_stddev": v.stddev]])
+            let actualSec = CMTimeGetSeconds(actual)
+            let timeSec = (actualSec.isFinite && actualSec >= 0) ? actualSec : (dur * r)
+            keyframes.append(VideoKeyframe(timeSec: timeSec, image: cg, previewText: summarizeFrameText(v.blocks)))
+            for qr in v.qrCodes where seenQR.insert(qr.payload).inserted { qrCodes.append(qr) }
+            payloads.append(["weight": 1, "blocks": v.blocks, "barcodes": v.barcodes, "has_qr_code": v.hasQR, "image_stats": ["grayscale_stddev": v.stddev]])
         }
-        return frames
+        return (payloads, keyframes, qrCodes)
     }
 
-    private static func parseResult(_ d: [String: Any]?, fallbackURL: URL, capturedDate: Date, sourceKind: CaptureSourceKind) -> CaptureAnalysisResult {
-        guard let d, d["ok"] as? Bool == true else {
-            return CaptureAnalysisResult(displayTitle: "", category: sourceKind == .recording || sourceKind == .sysaudioRecording ? "录屏" : "截屏", appName: nil, windowTitle: nil, capturedDate: capturedDate, contentDate: nil, summary: "", confidence: 0.1, shouldRename: false, suggestedFileName: fallbackURL.lastPathComponent)
+    /// 纯 CoreGraphics 生成视频故事板拼图（最多 6 格，每格 480×270 黑底等比缩放 + 左上角时间戳）
+    private static func renderStoryboardContactSheet(keyframes: [VideoKeyframe], videoURL: URL) -> String? {
+        let frames = Array(keyframes.prefix(6))
+        guard !frames.isEmpty else { return nil }
+        let cellW = 480
+        let cellH = 270
+        let cols = frames.count <= 2 ? frames.count : (frames.count == 4 ? 2 : 3)
+        let rows = (frames.count + cols - 1) / cols
+        let canvasW = cols * cellW
+        let canvasH = rows * cellH
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: canvasW,
+            height: canvasH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.setFillColor(CGColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+
+        let stampAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+
+        for (idx, frame) in frames.enumerated() {
+            let col = idx % cols
+            let row = idx / cols
+            let cellRect = CGRect(
+                x: col * cellW,
+                y: canvasH - (row + 1) * cellH,
+                width: cellW,
+                height: cellH
+            )
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fill(cellRect)
+
+            let iw = CGFloat(max(1, frame.image.width))
+            let ih = CGFloat(max(1, frame.image.height))
+            let scale = min(CGFloat(cellW) / iw, CGFloat(cellH) / ih)
+            let dw = iw * scale
+            let dh = ih * scale
+            let drawRect = CGRect(
+                x: cellRect.minX + (CGFloat(cellW) - dw) / 2.0,
+                y: cellRect.minY + (CGFloat(cellH) - dh) / 2.0,
+                width: dw,
+                height: dh
+            )
+            ctx.draw(frame.image, in: drawRect)
+
+            // 格子分隔细线
+            ctx.setStrokeColor(CGColor(gray: 1.0, alpha: 0.14))
+            ctx.setLineWidth(1)
+            ctx.stroke(cellRect.insetBy(dx: 0.5, dy: 0.5))
+
+            // 左上角半透明黑底白字时间戳
+            let ts = formatTimestamp(frame.timeSec) as NSString
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            let tsSize = ts.size(withAttributes: stampAttrs)
+            let padX: CGFloat = 8
+            let padY: CGFloat = 4
+            let badgeW = tsSize.width + padX * 2
+            let badgeH = tsSize.height + padY * 2
+            let badgeRect = NSRect(
+                x: cellRect.minX + 10,
+                y: cellRect.maxY - 10 - badgeH,
+                width: badgeW,
+                height: badgeH
+            )
+            NSColor.black.withAlphaComponent(0.72).setFill()
+            NSBezierPath(roundedRect: badgeRect, xRadius: 5, yRadius: 5).fill()
+            ts.draw(at: NSPoint(x: badgeRect.minX + padX, y: badgeRect.minY + padY), withAttributes: stampAttrs)
+            NSGraphicsContext.restoreGraphicsState()
         }
+
+        guard let outCG = ctx.makeImage() else { return nil }
+        let baseName = videoURL.deletingPathExtension().lastPathComponent
+        let outURL = appSupportSubdir("storyboards").appendingPathComponent("\(baseName)_storyboard.png")
+        return writePNG(cgImage: outCG, to: outURL) ? outURL.path : nil
+    }
+
+    private static func parseSensitiveBoxes(_ raw: Any?) -> [SensitiveBox] {
+        guard let arr = raw as? [[String: Any]] else { return [] }
+        return arr.compactMap { item in
+            guard let kind = item["kind"] as? String,
+                  let label = item["label"] as? String,
+                  let preview = item["masked_preview"] as? String,
+                  let x = (item["x"] as? NSNumber)?.doubleValue,
+                  let y = (item["y"] as? NSNumber)?.doubleValue,
+                  let w = (item["w"] as? NSNumber)?.doubleValue,
+                  let h = (item["h"] as? NSNumber)?.doubleValue else {
+                return nil
+            }
+            return SensitiveBox(kind: kind, label: label, maskedPreview: preview, x: x, y: y, w: w, h: h)
+        }
+    }
+
+    private static func parseResult(
+        _ d: [String: Any]?,
+        fallbackURL: URL,
+        capturedDate: Date,
+        sourceKind: CaptureSourceKind,
+        qrCodes: [DetectedQRCode] = [],
+        storyboardPath: String? = nil,
+        keyframeTimeline: String? = nil
+    ) -> CaptureAnalysisResult {
+        guard let d, d["ok"] as? Bool == true else {
+            return CaptureAnalysisResult(
+                displayTitle: "",
+                category: sourceKind == .recording || sourceKind == .sysaudioRecording ? "录屏" : "截屏",
+                appName: nil,
+                windowTitle: nil,
+                capturedDate: capturedDate,
+                contentDate: nil,
+                summary: "",
+                confidence: 0.1,
+                shouldRename: false,
+                suggestedFileName: fallbackURL.lastPathComponent,
+                qrCodes: qrCodes,
+                storyboardPath: storyboardPath,
+                keyframeTimeline: keyframeTimeline
+            )
+        }
+        let rawInv = d["invoice_no"] as? String
+        let invoiceNo = (rawInv?.isEmpty == false) ? rawInv : nil
         return CaptureAnalysisResult(
             displayTitle: d["display_title"] as? String ?? "",
             category: d["category"] as? String ?? "截屏",
@@ -250,7 +659,14 @@ enum CaptureAnalyzer {
             summary: d["summary"] as? String ?? "",
             confidence: d["confidence"] as? Double ?? 0.1,
             shouldRename: d["should_rename"] as? Bool ?? false,
-            suggestedFileName: d["suggested_filename"] as? String ?? fallbackURL.lastPathComponent
+            suggestedFileName: d["suggested_filename"] as? String ?? fallbackURL.lastPathComponent,
+            sensitiveBoxes: parseSensitiveBoxes(d["sensitive_boxes"]),
+            ocrText: d["ocr_text"] as? String ?? "",
+            amountCents: (d["amount_cents"] as? NSNumber)?.int64Value,
+            invoiceNo: invoiceNo,
+            qrCodes: qrCodes,
+            storyboardPath: storyboardPath,
+            keyframeTimeline: keyframeTimeline
         )
     }
 

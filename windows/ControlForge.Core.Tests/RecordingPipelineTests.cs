@@ -269,6 +269,85 @@ public sealed class RecordingPipelineTests
         }
     }
 
+    [Fact]
+    public void StreamingStereo48kResampler_Resamples44100HzSineIn10msChunks_ContinuouslyWithoutBoundaryClicks()
+    {
+        const int sampleRate = 44100;
+        const int chunkFrames = 441;
+        const int chunkCount = 20;
+        const int totalInputFrames = chunkFrames * chunkCount;
+        const double toneHz = 440.0;
+        const double amplitude = 20000.0;
+        var format = new AudioPcmFormat(sampleRate, 1, 16, IsFloat: false);
+
+        var fullInput = new byte[totalInputFrames * 2];
+        for (int i = 0; i < totalInputFrames; i++)
+        {
+            short sample = (short)Math.Round(amplitude * Math.Sin(2.0 * Math.PI * toneHz * i / sampleRate));
+            BinaryPrimitives.WriteInt16LittleEndian(fullInput.AsSpan(i * 2, 2), sample);
+        }
+
+        byte[] oneShotPcm = AudioPcmMixer.ConvertToStereo48kPcm16(fullInput, format);
+        Assert.Equal(9600 * AudioPcmMixer.TargetBytesPerFrame, oneShotPcm.Length);
+
+        var resampler = new StreamingStereo48kResampler();
+        using var streamed = new MemoryStream();
+        int minPacketFrames = int.MaxValue;
+        int maxPacketFrames = 0;
+
+        for (int c = 0; c < chunkCount; c++)
+        {
+            ReadOnlySpan<byte> chunk = fullInput.AsSpan(c * chunkFrames * 2, chunkFrames * 2);
+            byte[] outChunk = resampler.ConvertToStereo48kPcm16(chunk, format);
+            int outFrames = outChunk.Length / AudioPcmMixer.TargetBytesPerFrame;
+            minPacketFrames = Math.Min(minPacketFrames, outFrames);
+            maxPacketFrames = Math.Max(maxPacketFrames, outFrames);
+            streamed.Write(outChunk);
+        }
+
+        Assert.InRange(minPacketFrames, 479, 480);
+        Assert.InRange(maxPacketFrames, 479, 480);
+
+        byte[] streamedPcm = streamed.ToArray();
+        int streamedFrames = streamedPcm.Length / AudioPcmMixer.TargetBytesPerFrame;
+        Assert.Equal(9599, streamedFrames);
+
+        int maxStepDelta = 0;
+        int maxDiffVsOneShot = 0;
+        short prevL = 0;
+        for (int f = 0; f < streamedFrames; f++)
+        {
+            int off = f * AudioPcmMixer.TargetBytesPerFrame;
+            short l = BinaryPrimitives.ReadInt16LittleEndian(streamedPcm.AsSpan(off, 2));
+            short r = BinaryPrimitives.ReadInt16LittleEndian(streamedPcm.AsSpan(off + 2, 2));
+            Assert.Equal(l, r);
+
+            short refL = BinaryPrimitives.ReadInt16LittleEndian(oneShotPcm.AsSpan(off, 2));
+            maxDiffVsOneShot = Math.Max(maxDiffVsOneShot, Math.Abs(l - refL));
+
+            if (f > 0)
+            {
+                maxStepDelta = Math.Max(maxStepDelta, Math.Abs(l - prevL));
+            }
+            prevL = l;
+        }
+
+        Assert.True(maxStepDelta <= 1250, $"检测到包边界差分异常过大: {maxStepDelta}");
+        Assert.True(maxDiffVsOneShot <= 1, $"流式输出与整段重采样偏差过大: {maxDiffVsOneShot}");
+
+        resampler.Reset();
+        byte[] oddChunk1 = resampler.ConvertToStereo48kPcm16(fullInput.AsSpan(0, 448 * 2), format);
+        byte[] oddChunk2 = resampler.ConvertToStereo48kPcm16(fullInput.AsSpan(448 * 2, 448 * 2), format);
+        Assert.True(oddChunk1.Length > 0 && oddChunk2.Length > 0);
+        short tailL = BinaryPrimitives.ReadInt16LittleEndian(oddChunk1.AsSpan(oddChunk1.Length - 4, 2));
+        short headL = BinaryPrimitives.ReadInt16LittleEndian(oddChunk2.AsSpan(0, 2));
+        Assert.True(Math.Abs(headL - tailL) <= 1250, $"非整除分包边界发生跳变: {Math.Abs(headL - tailL)}");
+
+        var fmt16k = new AudioPcmFormat(16000, 1, 16, IsFloat: false);
+        byte[] out16k = resampler.ConvertToStereo48kPcm16(new byte[160 * 2], fmt16k);
+        Assert.True(out16k.Length > 0);
+    }
+
     private sealed class MockRecordingBackend : IRecordingBackend
     {
         private readonly bool _hangOnFinalize;

@@ -1,7 +1,9 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ControlForge.App.Bridge;
 using ControlForge.App.Services;
 using ControlForge.App.State;
 using ControlForge.App.Views;
@@ -31,6 +33,12 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (TryRunHeadlessEntry(e.Args, out int headlessExitCode))
+        {
+            Environment.Exit(headlessExitCode);
+            return;
+        }
+
         base.OnStartup(e);
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) => { if (args.ExceptionObject is Exception ex) WriteCrashLog("AppDomain", ex); };
@@ -85,6 +93,58 @@ public partial class App : Application
             CleanupResources();
             Shutdown(1);
         }
+    }
+
+    private static bool TryRunHeadlessEntry(string[] args, out int exitCode)
+    {
+        exitCode = 0;
+        if (args is null || args.Length == 0) return false;
+
+        if (Array.Exists(args, static a => string.Equals(a, "--mcp", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                exitCode = NativeMethods.cf_run_mcp_stdio();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"ControlForge MCP 启动失败：{ex.Message}");
+                exitCode = 1;
+            }
+            return true;
+        }
+
+        int cliIdx = Array.FindIndex(args, static a => string.Equals(a, "--cli", StringComparison.OrdinalIgnoreCase));
+        if (cliIdx >= 0)
+        {
+            try
+            {
+                string[] cliArgs = cliIdx + 1 < args.Length ? args[(cliIdx + 1)..] : [];
+                string argsJson = JsonSerializer.Serialize(cliArgs, RustCoreBridge.JsonOptions);
+                string outputJson = NativeMethods.CallRustJson(() => NativeMethods.cf_run_cli_json(NativeMethods.ToUtf8NullTerminated(argsJson)));
+                Console.WriteLine(outputJson);
+                Console.Out.Flush();
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(outputJson);
+                    exitCode = doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True ? 0 : 1;
+                }
+                catch
+                {
+                    exitCode = 1;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { ok = false, message = $"CLI 执行异常：{ex.Message}" }, RustCoreBridge.JsonOptions));
+                Console.Out.Flush();
+                exitCode = 1;
+            }
+            return true;
+        }
+
+        return false;
     }
 
     protected override void OnExit(ExitEventArgs e)

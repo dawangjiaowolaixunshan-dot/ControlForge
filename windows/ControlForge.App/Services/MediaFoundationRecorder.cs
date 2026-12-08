@@ -20,6 +20,7 @@ public sealed class MediaFoundationRecorder : IRecordingBackend
     private long _qpcFrequency, _startTicks;
     private RecordingTimeline? _videoTimeline, _audioTimeline;
     private WasapiAudioCapture? _systemAudio, _micAudio;
+    private readonly StreamingStereo48kResampler _systemResampler = new(), _micResampler = new();
     private Thread? _videoThread, _audioThread;
     private volatile bool _audioHardwareAvailable, _aborted, _isFaulted;
     private string? _faultMessage;
@@ -45,6 +46,8 @@ public sealed class MediaFoundationRecorder : IRecordingBackend
 
             if (options.RecordSystemAudio || options.RecordMicrophone)
             {
+                _systemResampler.Reset();
+                _micResampler.Reset();
                 _audioThread = new Thread(AudioThreadEntry) { Name = "ControlForge-AudioPump", IsBackground = true };
                 _audioThread.SetApartmentState(ApartmentState.MTA);
                 _audioThread.Start();
@@ -311,7 +314,7 @@ public sealed class MediaFoundationRecorder : IRecordingBackend
             while (!_stopCts.IsCancellationRequested && !_stopCts.Token.WaitHandle.WaitOne(AudioPumpIntervalMs))
             {
                 _ = Win32Interop.QueryPerformanceCounter(out long audioTicks);
-                byte[] sys = _systemAudio?.ReadAvailablePcm48kStereo16() ?? [], mic = _micAudio?.ReadAvailablePcm48kStereo16() ?? [];
+                byte[] sys = _systemAudio?.ReadAvailablePcm48kStereo16(_systemResampler) ?? [], mic = _micAudio?.ReadAvailablePcm48kStereo16(_micResampler) ?? [];
                 byte[] pcm = (sys.Length, mic.Length) switch
                 {
                     (0, 0) => silence20Ms,
