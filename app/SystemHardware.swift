@@ -18,418 +18,188 @@ struct BluetoothHardwareState: Equatable {
 }
 
 enum SystemHardware {
-    // MARK: - CoreAudio 输出设备与音量控制
+    private static let sysObj = AudioObjectID(kAudioObjectSystemObject)
 
-    static func listOutputDevices() -> [AudioOutputDevice] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var dataSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &dataSize
-        ) == noErr, dataSize > 0 else {
-            return []
-        }
-
-        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &dataSize,
-            &deviceIDs
-        ) == noErr else {
-            return []
-        }
-
-        var devices: [AudioOutputDevice] = []
-        for id in deviceIDs where hasOutputChannels(deviceID: id) {
-            let name = deviceStringProperty(deviceID: id, selector: kAudioObjectPropertyName) ?? "未知输出设备"
-            let uid = deviceStringProperty(deviceID: id, selector: kAudioDevicePropertyDeviceUID) ?? "\(id)"
-            devices.append(AudioOutputDevice(id: id, name: name, uid: uid))
-        }
-        return devices
+    private static func addr(_ sel: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, elem: AudioObjectPropertyElement = kAudioObjectPropertyElementMain) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: elem)
     }
 
-    private static func hasOutputChannels(deviceID: AudioDeviceID) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var dataSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize) == noErr,
-              dataSize >= UInt32(MemoryLayout<AudioBufferList>.size) else {
-            return false
-        }
-        let rawBuffer = UnsafeMutableRawPointer.allocate(byteCount: Int(dataSize), alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { rawBuffer.deallocate() }
-        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, rawBuffer) == noErr else {
-            return false
-        }
-        let bufferList = rawBuffer.assumingMemoryBound(to: AudioBufferList.self)
-        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-        var channels: UInt32 = 0
-        for buf in buffers {
-            channels += buf.mNumberChannels
-        }
-        return channels > 0
-    }
-
-    private static func deviceStringProperty(deviceID: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var cfStr: Unmanaged<CFString>?
-        var dataSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &cfStr)
-        guard status == noErr, let unwrapped = cfStr else {
-            return nil
-        }
-        return unwrapped.takeRetainedValue() as String
-    }
-
-    static func defaultOutputDeviceID() -> AudioDeviceID {
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-        return deviceID
+    private static func getProp<T>(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, elem: AudioObjectPropertyElement = kAudioObjectPropertyElementMain, defaultVal: T) -> T? {
+        var a = addr(sel, scope: scope, elem: elem)
+        guard AudioObjectHasProperty(obj, &a) else { return nil }
+        var val = defaultVal
+        var sz = UInt32(MemoryLayout<T>.size)
+        return withUnsafeMutableBytes(of: &val) { buf in
+            AudioObjectGetPropertyData(obj, &a, 0, nil, &sz, buf.baseAddress!) == noErr
+        } ? val : nil
     }
 
     @discardableResult
-    static func setDefaultOutputDevice(_ deviceID: AudioDeviceID) -> Bool {
-        var id = deviceID
-        let size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let status = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, size, &id)
-        return status == noErr
+    private static func setProp<T>(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, elem: AudioObjectPropertyElement = kAudioObjectPropertyElementMain, value: T) -> Bool {
+        var a = addr(sel, scope: scope, elem: elem)
+        guard AudioObjectHasProperty(obj, &a) else { return false }
+        var v = value
+        return withUnsafeBytes(of: &v) { buf in
+            AudioObjectSetPropertyData(obj, &a, 0, nil, UInt32(MemoryLayout<T>.size), buf.baseAddress!) == noErr
+        }
     }
 
-    static func getOutputVolume() -> Float {
-        let deviceID = defaultOutputDeviceID()
-        guard deviceID != 0 else { return 0.5 }
-
-        var volume: Float32 = 0.5
-        var size = UInt32(MemoryLayout<Float32>.size)
-        var virtualAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &virtualAddr),
-           AudioObjectGetPropertyData(deviceID, &virtualAddr, 0, nil, &size, &volume) == noErr {
-            return min(max(volume, 0), 1)
+    static func listOutputDevices() -> [AudioOutputDevice] {
+        var a = addr(kAudioHardwarePropertyDevices)
+        var sz: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(sysObj, &a, 0, nil, &sz) == noErr, sz > 0 else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(sz) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(sysObj, &a, 0, nil, &sz, &ids) == noErr else { return [] }
+        return ids.compactMap { id in
+            guard hasOutputChannels(id) else { return nil }
+            let name = strProp(id, kAudioObjectPropertyName) ?? "未知输出设备"
+            let uid = strProp(id, kAudioDevicePropertyDeviceUID) ?? "\(id)"
+            return AudioOutputDevice(id: id, name: name, uid: uid)
         }
+    }
 
-        for element: UInt32 in [0, 1, 2] {
-            var addr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: element
-            )
-            if AudioObjectHasProperty(deviceID, &addr),
-               AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &volume) == noErr {
-                return min(max(volume, 0), 1)
+    private static func hasOutputChannels(_ id: AudioDeviceID) -> Bool {
+        var a = addr(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeOutput)
+        var sz: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &sz) == noErr, sz >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(sz), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &a, 0, nil, &sz, raw) == noErr else { return false }
+        return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).reduce(0) { $0 + $1.mNumberChannels } > 0
+    }
+
+    private static func strProp(_ id: AudioDeviceID, _ sel: AudioObjectPropertySelector) -> String? {
+        var a = addr(sel)
+        var cf: Unmanaged<CFString>?
+        var sz = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        return AudioObjectGetPropertyData(id, &a, 0, nil, &sz, &cf) == noErr ? cf?.takeRetainedValue() as String? : nil
+    }
+
+    static func defaultOutputDeviceID() -> AudioDeviceID { getProp(sysObj, kAudioHardwarePropertyDefaultOutputDevice, defaultVal: AudioDeviceID(0)) ?? 0 }
+    @discardableResult static func setDefaultOutputDevice(_ id: AudioDeviceID) -> Bool { setProp(sysObj, kAudioHardwarePropertyDefaultOutputDevice, value: id) }
+    static func defaultInputDeviceID() -> AudioDeviceID { getProp(sysObj, kAudioHardwarePropertyDefaultInputDevice, defaultVal: AudioDeviceID(0)) ?? 0 }
+
+    static func getOutputVolume() -> Float {
+        let id = defaultOutputDeviceID()
+        guard id != 0 else { return 0.5 }
+        if let v: Float32 = getProp(id, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: kAudioDevicePropertyScopeOutput, defaultVal: 0.5) {
+            return min(max(v, 0), 1)
+        }
+        for e: UInt32 in [0, 1, 2] {
+            if let v: Float32 = getProp(id, kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput, elem: e, defaultVal: 0.5) {
+                return min(max(v, 0), 1)
             }
         }
         return 0.5
     }
 
     static func setOutputVolume(_ value: Float) {
-        let deviceID = defaultOutputDeviceID()
-        guard deviceID != 0 else { return }
-        var clamped = Float32(min(max(value, 0), 1))
-        let size = UInt32(MemoryLayout<Float32>.size)
-
-        var virtualAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &virtualAddr) {
-            if AudioObjectSetPropertyData(deviceID, &virtualAddr, 0, nil, size, &clamped) == noErr {
-                if clamped > 0.01 {
-                    setOutputMuted(false)
-                }
-                return
-            }
+        let id = defaultOutputDeviceID()
+        guard id != 0 else { return }
+        let clamped = Float32(min(max(value, 0), 1))
+        if setProp(id, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: kAudioDevicePropertyScopeOutput, value: clamped) {
+            if clamped > 0.01 { setOutputMuted(false) }
+            return
         }
-
-        for element: UInt32 in [0, 1, 2] {
-            var addr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: element
-            )
-            if AudioObjectHasProperty(deviceID, &addr) {
-                _ = AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &clamped)
-            }
-        }
+        for e: UInt32 in [0, 1, 2] { _ = setProp(id, kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput, elem: e, value: clamped) }
     }
 
     static func isOutputMuted() -> Bool {
-        let deviceID = defaultOutputDeviceID()
-        guard deviceID != 0 else { return false }
-        var muted: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &addr),
-           AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr {
-            return muted != 0
-        }
-        return false
+        let id = defaultOutputDeviceID()
+        return id != 0 && (getProp(id, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput, defaultVal: UInt32(0)) ?? 0) != 0
     }
-
     static func setOutputMuted(_ muted: Bool) {
-        let deviceID = defaultOutputDeviceID()
-        guard deviceID != 0 else { return }
-        var value: UInt32 = muted ? 1 : 0
-        let size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &addr) {
-            _ = AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &value)
-        }
+        let id = defaultOutputDeviceID()
+        if id != 0 { _ = setProp(id, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput, value: UInt32(muted ? 1 : 0)) }
     }
-
-    // MARK: - 麦克风静音控制
-
-    static func defaultInputDeviceID() -> AudioDeviceID {
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-        return deviceID
-    }
-
     static func isInputMuted() -> Bool {
-        let deviceID = defaultInputDeviceID()
-        guard deviceID != 0 else { return false }
-        var muted: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &addr),
-           AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr {
-            return muted != 0
-        }
-        return false
+        let id = defaultInputDeviceID()
+        return id != 0 && (getProp(id, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeInput, defaultVal: UInt32(0)) ?? 0) != 0
+    }
+    @discardableResult static func setInputMuted(_ muted: Bool) -> Bool {
+        let id = defaultInputDeviceID()
+        return id != 0 && setProp(id, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeInput, value: UInt32(muted ? 1 : 0))
     }
 
-    @discardableResult
-    static func setInputMuted(_ muted: Bool) -> Bool {
-        let deviceID = defaultInputDeviceID()
-        guard deviceID != 0 else { return false }
-        var value: UInt32 = muted ? 1 : 0
-        let size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &addr) {
-            return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &value) == noErr
-        }
-        return false
+    // MARK: - 亮度与蓝牙动态符号
+    private typealias GetBrightFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetBrightFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias GetBTFn = @convention(c) () -> Int32
+    private typealias SetBTFn = @convention(c) (Int32) -> Void
+
+    private static func loadSym<T>(_ path: String, _ name: String, as type: T.Type) -> T? {
+        guard let h = dlopen(path, RTLD_LAZY), let s = dlsym(h, name) else { return nil }
+        return unsafeBitCast(s, to: T.self)
     }
-
-    // MARK: - 屏幕亮度（安全动态加载 DisplayServices）
-
-    private typealias GetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
-    private typealias SetBrightnessFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
-
-    private static let displayServicesHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
-    }()
-
-    private static let getBrightnessSym: GetBrightnessFn? = {
-        guard let handle = displayServicesHandle,
-              let sym = dlsym(handle, "DisplayServicesGetBrightness") else {
-            return nil
-        }
-        return unsafeBitCast(sym, to: GetBrightnessFn.self)
-    }()
-
-    private static let setBrightnessSym: SetBrightnessFn? = {
-        guard let handle = displayServicesHandle,
-              let sym = dlsym(handle, "DisplayServicesSetBrightness") else {
-            return nil
-        }
-        return unsafeBitCast(sym, to: SetBrightnessFn.self)
-    }()
+    private static let dsPath = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+    private static let btPath = "/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth"
+    private static let getBright = loadSym(dsPath, "DisplayServicesGetBrightness", as: GetBrightFn.self)
+    private static let setBright = loadSym(dsPath, "DisplayServicesSetBrightness", as: SetBrightFn.self)
+    private static let getBT = loadSym(btPath, "IOBluetoothPreferenceGetControllerPowerState", as: GetBTFn.self)
+    private static let setBT = loadSym(btPath, "IOBluetoothPreferenceSetControllerPowerState", as: SetBTFn.self)
 
     static func getMainDisplayBrightness() -> Float? {
-        guard let fn = getBrightnessSym else { return nil }
-        var value: Float = 0.5
-        let status = fn(CGMainDisplayID(), &value)
-        guard status == 0 else { return nil }
-        return min(max(value, 0), 1)
+        guard let fn = getBright else { return nil }
+        var v: Float = 0.5
+        return fn(CGMainDisplayID(), &v) == 0 ? min(max(v, 0), 1) : nil
     }
-
-    @discardableResult
-    static func setMainDisplayBrightness(_ value: Float) -> Bool {
-        guard let fn = setBrightnessSym else { return false }
-        let clamped = min(max(value, 0.02), 1.0)
-        return fn(CGMainDisplayID(), clamped) == 0
+    @discardableResult static func setMainDisplayBrightness(_ v: Float) -> Bool {
+        setBright?(CGMainDisplayID(), min(max(v, 0.02), 1.0)) == 0
     }
-
-    // MARK: - 蓝牙开关（安全动态加载 IOBluetooth）
-
-    private typealias GetBluetoothPowerFn = @convention(c) () -> Int32
-    private typealias SetBluetoothPowerFn = @convention(c) (Int32) -> Void
-
-    private static let bluetoothHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
-    }()
-
-    private static let getBluetoothSym: GetBluetoothPowerFn? = {
-        guard let handle = bluetoothHandle,
-              let sym = dlsym(handle, "IOBluetoothPreferenceGetControllerPowerState") else {
-            return nil
-        }
-        return unsafeBitCast(sym, to: GetBluetoothPowerFn.self)
-    }()
-
-    private static let setBluetoothSym: SetBluetoothPowerFn? = {
-        guard let handle = bluetoothHandle,
-              let sym = dlsym(handle, "IOBluetoothPreferenceSetControllerPowerState") else {
-            return nil
-        }
-        return unsafeBitCast(sym, to: SetBluetoothPowerFn.self)
-    }()
-
     static func getBluetoothState() -> BluetoothHardwareState {
-        guard let fn = getBluetoothSym else {
-            return BluetoothHardwareState(available: false, poweredOn: false)
-        }
+        guard let fn = getBT else { return BluetoothHardwareState(available: false, poweredOn: false) }
         return BluetoothHardwareState(available: true, poweredOn: fn() != 0)
     }
-
-    @discardableResult
-    static func setBluetoothPowered(_ enabled: Bool) -> Bool {
-        guard let fn = setBluetoothSym else { return false }
-        fn(enabled ? 1 : 0)
-        return true
+    @discardableResult static func setBluetoothPowered(_ enabled: Bool) -> Bool {
+        guard let fn = setBT else { return false }
+        fn(enabled ? 1 : 0); return true
     }
 
-    // MARK: - 剪贴板与系统直达
-
+    // MARK: - 剪贴板、文件、权限与开机自启
     @discardableResult
     static func copyImageFileToPasteboard(path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        guard let data = try? Data(contentsOf: url),
-              let image = NSImage(data: data) else {
-            return false
-        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let img = NSImage(data: data) else { return false }
         let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setData(data, forType: .png)
-        pb.writeObjects([image])
+        pb.clearContents(); pb.setData(data, forType: .png); pb.writeObjects([img])
         return true
     }
-
+    static func copyTextToPasteboard(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents(); pb.setString(text, forType: .string)
+    }
     static func revealInFinder(path: String) {
         let url = URL(fileURLWithPath: path)
-        if FileManager.default.fileExists(atPath: path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            NSWorkspace.shared.open(url.deletingLastPathComponent())
-        }
+        if FileManager.default.fileExists(atPath: path) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        else { NSWorkspace.shared.open(url.deletingLastPathComponent()) }
     }
-
-    static func openFile(path: String) {
-        let url = URL(fileURLWithPath: path)
-        NSWorkspace.shared.open(url)
-    }
-
+    static func openFile(path: String) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
     static func openFolder(path: String) {
         let url = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)
     }
-
     static func openScreenCapturePrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
     }
-
-    static func hasScreenCapturePermission() -> Bool {
-        CGPreflightScreenCaptureAccess()
-    }
-
-    @discardableResult
-    static func requestScreenCapturePermission() -> Bool {
-        CGRequestScreenCaptureAccess()
-    }
-
     static func openBluetoothSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
-            NSWorkspace.shared.open(url)
-        }
+        if let u = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") { NSWorkspace.shared.open(u) }
     }
+    static func hasScreenCapturePermission() -> Bool { CGPreflightScreenCaptureAccess() }
+    @discardableResult static func requestScreenCapturePermission() -> Bool { CGRequestScreenCaptureAccess() }
 
     static func chooseDirectory(initialPath: String) -> String? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "选择目录"
-        panel.directoryURL = URL(fileURLWithPath: initialPath)
+        let p = NSOpenPanel()
+        p.canChooseFiles = false; p.canChooseDirectories = true; p.canCreateDirectories = true
+        p.prompt = "选择目录"; p.directoryURL = URL(fileURLWithPath: initialPath)
         NSApp.activate(ignoringOtherApps: true)
-        return panel.runModal() == .OK ? panel.url?.path : nil
+        return p.runModal() == .OK ? p.url?.path : nil
     }
 
-    // MARK: - 登录时自动启动（macOS 原生 SMAppService）
-
-    static func isLaunchAtLoginEnabled() -> Bool {
-        SMAppService.mainApp.status == .enabled
-    }
-
+    static func isLaunchAtLoginEnabled() -> Bool { SMAppService.mainApp.status == .enabled }
     static func setLaunchAtLogin(_ enabled: Bool) -> Result<Bool, Error> {
         do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             return .success(SMAppService.mainApp.status == .enabled)
-        } catch {
-            return .failure(error)
-        }
+        } catch { return .failure(error) }
     }
 }

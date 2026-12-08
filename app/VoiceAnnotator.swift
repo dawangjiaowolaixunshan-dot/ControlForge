@@ -8,41 +8,45 @@ import SwiftUI
 enum AnnotationStyle: String, CaseIterable, Identifiable {
     case subtitleBar = "字幕批注条"
     case studioCard = "大片渐变卡"
-
+    case cleanOnly = "纯图无底栏"
     var id: String { rawValue }
 }
 
 enum MarkupTool: String, CaseIterable, Identifiable {
-    case none = "浏览"
     case rect = "红框"
     case arrow = "箭头"
+    case step = "序号①"
+    case highlight = "荧光笔"
+    case text = "便签"
     case mosaic = "马赛克"
-
+    case none = "浏览"
     var id: String { rawValue }
-
     var symbol: String {
         switch self {
-        case .none: return "cursorarrow"
         case .rect: return "rectangle"
         case .arrow: return "arrow.up.right"
+        case .step: return "1.circle.fill"
+        case .highlight: return "highlighter"
+        case .text: return "text.bubble"
         case .mosaic: return "checkerboard.rectangle"
+        case .none: return "cursorarrow"
         }
     }
 }
 
-/// 归一化图像标注项（坐标范围 0.0...1.0，左上角为原点），在任意分辨率下像素级严丝合缝。
 struct ImageMarkup: Identifiable, Equatable {
     let id = UUID()
     let tool: MarkupTool
-    let start: CGPoint // normalized top-left (0..1)
-    let end: CGPoint   // normalized top-left (0..1)
+    let start: CGPoint
+    let end: CGPoint
+    var label: String = ""
 }
 
-/// 按需口播语音识别器：仅在点击说话时临时启动 AVAudioEngine，停说或关窗立即彻底释麦，平时零后台常驻。
+/// 按需离线口播语音识别器：停说或关窗立即释放麦克风，零后台常驻
 @MainActor
 final class OnDemandSpeechRecognizer: ObservableObject {
     @Published var isListening = false
-    @Published var statusHint = "点击「开始口播」说话，或在图上拉红框/箭头/马赛克"
+    @Published var statusHint = "点击「开始口播」说话，或在图上画红框 / 箭头 / 序号① / 荧光笔 / 马赛克"
     @Published var transcript = ""
 
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
@@ -52,117 +56,59 @@ final class OnDemandSpeechRecognizer: ObservableObject {
     private var prefixBeforeSession = ""
 
     deinit {
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        recognitionTask?.cancel()
+        audioEngine?.stop(); audioEngine?.inputNode.removeTap(onBus: 0); recognitionTask?.cancel()
     }
 
-    func toggleListening() {
-        if isListening {
-            stopListening()
-        } else {
-            requestAndStart()
-        }
-    }
+    func toggleListening() { isListening ? stopListening() : requestAndStart() }
 
     private func requestAndStart() {
-        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
             DispatchQueue.main.async {
                 guard let self else { return }
-                switch authStatus {
-                case .authorized:
-                    self.requestMicAndBegin()
-                case .denied, .restricted:
-                    self.statusHint = "未授予语音识别权限（仍可直接打字与涂鸦标注）"
-                case .notDetermined:
-                    self.statusHint = "请先在系统弹窗中允许语音识别"
-                @unknown default:
-                    self.statusHint = "当前无法启用语音识别，可直接打字输入"
-                }
+                if status == .authorized { self.requestMicAndBegin() }
+                else { self.statusHint = "未授予语音识别权限（仍可直接打字与涂鸦标注）" }
             }
         }
     }
 
     private func requestMicAndBegin() {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
-            startAudioSession()
+        case .authorized: startAudioSession()
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if granted {
-                        self.startAudioSession()
-                    } else {
-                        self.statusHint = "未授予麦克风权限（仍可直接打字与画框打码）"
-                    }
-                }
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] ok in
+                DispatchQueue.main.async { ok ? self?.startAudioSession() : (self?.statusHint = "未授予麦克风权限（仍可直接打字与涂鸦）") }
             }
-        default:
-            statusHint = "麦克风权限已关闭，请去隐私设置允许「控台」或直接打字输入"
+        default: statusHint = "麦克风权限已关闭，请去隐私设置允许「控台」或直接打字输入"
         }
     }
 
     private func startAudioSession() {
         stopListening()
-
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            statusHint = "系统中文语音引擎暂不可用，可直接手动打字输入"
-            return
-        }
-
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else { statusHint = "系统中文语音引擎暂不可用，可直接打字输入"; return }
         let engine = AVAudioEngine()
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
-            statusHint = "未检测到可用麦克风输入，请检查音频设备或直接打字"
-            return
-        }
-
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        guard fmt.channelCount > 0, fmt.sampleRate > 0 else { statusHint = "未检测到可用麦克风输入，请直接打字"; return }
         let existing = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         prefixBeforeSession = existing.isEmpty ? "" : (existing + " ")
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buf, _ in req.append(buf) }
+        do { engine.prepare(); try engine.start() } catch { input.removeTap(onBus: 0); statusHint = "麦克风启动失败：\(error.localizedDescription)"; return }
 
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
-        }
-
-        do {
-            engine.prepare()
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            statusHint = "麦克风启动失败：\(error.localizedDescription)"
-            return
-        }
-
-        audioEngine = engine
-        recognitionRequest = request
-        isListening = true
-        statusHint = recognizer.supportsOnDeviceRecognition
-            ? "正在离线听写… 说完点击「停止口播」"
-            : "正在听写… 说完点击「停止口播」"
-
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        audioEngine = engine; recognitionRequest = req; isListening = true
+        statusHint = recognizer.supportsOnDeviceRecognition ? "正在离线听写… 说完点击「停止口播」" : "正在听写… 说完点击「停止口播」"
+        recognitionTask = recognizer.recognitionTask(with: req) { [weak self] res, err in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let result {
-                    let spoken = result.bestTranscription.formattedString
-                    self.transcript = self.prefixBeforeSession + spoken
-                    if result.isFinal {
-                        self.stopListening()
-                    }
+                if let res {
+                    self.transcript = self.prefixBeforeSession + res.bestTranscription.formattedString
+                    if res.isFinal { self.stopListening() }
                 }
-                if let error, self.isListening {
-                    let nsErr = error as NSError
-                    if nsErr.code != 216 && nsErr.code != 203 {
-                        self.statusHint = "口播结束：\(error.localizedDescription)"
-                    }
+                if let err, self.isListening {
+                    let code = (err as NSError).code
+                    if code != 216 && code != 203 { self.statusHint = "口播结束：\(err.localizedDescription)" }
                     self.stopListening()
                 }
             }
@@ -170,449 +116,216 @@ final class OnDemandSpeechRecognizer: ObservableObject {
     }
 
     func stopListening() {
-        if let engine = audioEngine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        recognitionRequest?.endAudio()
-        recognitionTask?.cancel()
-
-        audioEngine = nil
-        recognitionRequest = nil
-        recognitionTask = nil
-
-        if isListening {
-            isListening = false
-            statusHint = "已停麦释放 · 可继续画框打码或微调文字后保存"
-        }
+        if let e = audioEngine { e.stop(); e.inputNode.removeTap(onBus: 0) }
+        recognitionRequest?.endAudio(); recognitionTask?.cancel()
+        audioEngine = nil; recognitionRequest = nil; recognitionTask = nil
+        if isListening { isListening = false; statusHint = "已停麦释放 · 可继续涂鸦或微调文字后保存" }
     }
 }
 
-/// 高清无损合成器：先烘焙红框/箭头/真实像素马赛克到原图，再渲染「字幕批注条」或「大片渐变卡」。
+/// 高清无损合成器：支持马赛克、荧光笔、红框、箭头、自动递增步骤序号①②③、文字便签，及字幕条/渐变卡/纯图导出
 enum AnnotationImageRenderer {
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     static func bakeMarkups(onto sourceImage: NSImage, markups: [ImageMarkup]) -> NSImage {
         guard !markups.isEmpty else { return sourceImage }
-        let cgSource = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        let pixelW = CGFloat(cgSource?.width ?? Int(max(sourceImage.size.width, 640)))
-        let pixelH = CGFloat(cgSource?.height ?? Int(max(sourceImage.size.height, 400)))
-        let baseScale = max(1.0, min(pixelW / 1000.0, 2.8))
+        let cg = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let w = CGFloat(cg?.width ?? Int(max(sourceImage.size.width, 640)))
+        let h = CGFloat(cg?.height ?? Int(max(sourceImage.size.height, 400)))
+        let s = max(1.0, min(w / 1000.0, 2.8))
 
-        // 若包含马赛克，先生成一次整图马赛克底图，再按区域精准裁贴，边缘干脆且完全不可还原原字
-        var pixelatedImage: CGImage? = nil
-        if markups.contains(where: { $0.tool == .mosaic }), let cgSource {
-            let ciInput = CIImage(cgImage: cgSource)
-            if let filter = CIFilter(name: "CIPixellate") {
-                filter.setValue(ciInput, forKey: kCIInputImageKey)
-                filter.setValue(max(12.0, round(20.0 * baseScale)), forKey: kCIInputScaleKey)
-                if let out = filter.outputImage?.cropped(to: ciInput.extent) {
-                    pixelatedImage = ciContext.createCGImage(out, from: ciInput.extent)
-                }
-            }
+        var pix: CGImage?
+        if markups.contains(where: { $0.tool == .mosaic }), let cg, let filter = CIFilter(name: "CIPixellate") {
+            let ci = CIImage(cgImage: cg)
+            filter.setValue(ci, forKey: kCIInputImageKey)
+            filter.setValue(max(12.0, round(20.0 * s)), forKey: kCIInputScaleKey)
+            if let out = filter.outputImage?.cropped(to: ci.extent) { pix = ciContext.createCGImage(out, from: ci.extent) }
         }
 
-        return drawBitmap(width: Int(ceil(pixelW)), height: Int(ceil(pixelH))) { ctx in
-            sourceImage.draw(
-                in: NSRect(x: 0, y: 0, width: pixelW, height: pixelH),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1.0
-            )
+        return drawBitmap(width: Int(ceil(w)), height: Int(ceil(h))) { ctx in
+            sourceImage.draw(in: NSRect(x: 0, y: 0, width: w, height: h), from: .zero, operation: .sourceOver, fraction: 1)
+            let red = NSColor(srgbRed: 0.98, green: 0.24, blue: 0.27, alpha: 0.96)
+            let sw = max(3.0, round(4.5 * s))
 
-            // 第一层：马赛克打码
-            for item in markups where item.tool == .mosaic {
-                let rect = denormalizeRect(start: item.start, end: item.end, width: pixelW, height: pixelH)
-                guard rect.width >= 4 && rect.height >= 4 else { continue }
-                if let pix = pixelatedImage {
+            for it in markups where it.tool == .mosaic {
+                let r = denormRect(it.start, it.end, w, h)
+                guard r.width >= 4 && r.height >= 4 else { continue }
+                if let pix {
                     ctx.saveGState()
-                    let clip = NSBezierPath(roundedRect: rect, xRadius: round(4 * baseScale), yRadius: round(4 * baseScale))
-                    clip.addClip()
-                    ctx.draw(pix, in: CGRect(x: 0, y: 0, width: pixelW, height: pixelH))
+                    NSBezierPath(roundedRect: r, xRadius: round(4 * s), yRadius: round(4 * s)).addClip()
+                    ctx.draw(pix, in: CGRect(x: 0, y: 0, width: w, height: h))
                     ctx.restoreGState()
-                } else {
-                    NSColor.darkGray.setFill()
-                    rect.fill()
-                }
+                } else { NSColor.darkGray.setFill(); r.fill() }
             }
 
-            // 第二层：红框与箭头
-            let strokeW = max(3.0, round(4.5 * baseScale))
-            let accentRed = NSColor(srgbRed: 0.98, green: 0.24, blue: 0.27, alpha: 0.96)
+            for it in markups where it.tool == .highlight {
+                let r = denormRect(it.start, it.end, w, h)
+                guard r.width >= 4 && r.height >= 4 else { continue }
+                NSColor(srgbRed: 1.0, green: 0.88, blue: 0.18, alpha: 0.38).setFill()
+                NSBezierPath(roundedRect: r, xRadius: round(4 * s), yRadius: round(4 * s)).fill()
+            }
 
-            for item in markups {
-                switch item.tool {
+            for it in markups {
+                switch it.tool {
                 case .rect:
-                    let rect = denormalizeRect(start: item.start, end: item.end, width: pixelW, height: pixelH)
-                    guard rect.width >= 4 && rect.height >= 4 else { continue }
-                    let path = NSBezierPath(roundedRect: rect, xRadius: round(6 * baseScale), yRadius: round(6 * baseScale))
-                    path.lineWidth = strokeW
-                    accentRed.setStroke()
-                    path.stroke()
-
+                    let r = denormRect(it.start, it.end, w, h)
+                    guard r.width >= 4 && r.height >= 4 else { continue }
+                    let p = NSBezierPath(roundedRect: r, xRadius: round(6 * s), yRadius: round(6 * s))
+                    p.lineWidth = sw; red.setStroke(); p.stroke()
                 case .arrow:
-                    let p1 = denormalizePoint(item.start, width: pixelW, height: pixelH)
-                    let p2 = denormalizePoint(item.end, width: pixelW, height: pixelH)
-                    drawArrow(from: p1, to: p2, lineWidth: strokeW, color: accentRed)
-
-                case .mosaic, .none:
-                    break
+                    drawArrow(from: denormPt(it.start, w, h), to: denormPt(it.end, w, h), lineWidth: sw, color: red)
+                case .step:
+                    let pt = denormPt(it.start, w, h)
+                    let rad = max(14, round(18 * s))
+                    let circle = NSRect(x: pt.x - rad, y: pt.y - rad, width: rad * 2, height: rad * 2)
+                    red.setFill(); NSBezierPath(ovalIn: circle).fill()
+                    let border = NSBezierPath(ovalIn: circle); border.lineWidth = max(2, round(2.5 * s))
+                    NSColor.white.setStroke(); border.stroke()
+                    let str = (it.label.isEmpty ? "1" : it.label) as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: round(rad * 1.15), weight: .bold), .foregroundColor: NSColor.white]
+                    let ts = str.size(withAttributes: attrs)
+                    str.draw(at: NSPoint(x: pt.x - ts.width / 2, y: pt.y - ts.height / 2), withAttributes: attrs)
+                case .text:
+                    let txt = it.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !txt.isEmpty else { continue }
+                    let pt = denormPt(it.start, w, h)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: round(18 * s), weight: .semibold), .foregroundColor: NSColor.white]
+                    let ts = (txt as NSString).size(withAttributes: attrs)
+                    let padX = round(12 * s), padY = round(6 * s)
+                    let box = NSRect(x: min(max(pt.x - ts.width / 2 - padX, 8), max(8, w - ts.width - padX * 2 - 8)),
+                                     y: min(max(pt.y - ts.height / 2 - padY, 8), max(8, h - ts.height - padY * 2 - 8)),
+                                     width: ts.width + padX * 2, height: ts.height + padY * 2)
+                    red.withAlphaComponent(0.92).setFill(); NSBezierPath(roundedRect: box, xRadius: round(8 * s), yRadius: round(8 * s)).fill()
+                    (txt as NSString).draw(at: NSPoint(x: box.minX + padX, y: box.minY + padY), withAttributes: attrs)
+                case .mosaic, .highlight, .none: break
                 }
             }
         }
     }
 
-    static func render(
-        sourceImage: NSImage,
-        markups: [ImageMarkup] = [],
-        note: String,
-        style: AnnotationStyle
-    ) -> NSImage {
+    static func render(sourceImage: NSImage, markups: [ImageMarkup] = [], note: String, style: AnnotationStyle) -> NSImage {
         let marked = bakeMarkups(onto: sourceImage, markups: markups)
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cgSource = marked.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        let pixelW = CGFloat(cgSource?.width ?? Int(max(marked.size.width, 640)))
-        let pixelH = CGFloat(cgSource?.height ?? Int(max(marked.size.height, 400)))
-
-        switch style {
-        case .subtitleBar:
-            return renderSubtitleBar(source: marked, width: pixelW, height: pixelH, note: trimmed)
-        case .studioCard:
-            return renderStudioCard(source: marked, width: pixelW, height: pixelH, note: trimmed)
-        }
+        if style == .cleanOnly { return marked }
+        let cg = marked.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let w = CGFloat(cg?.width ?? Int(max(marked.size.width, 640)))
+        let h = CGFloat(cg?.height ?? Int(max(marked.size.height, 400)))
+        return style == .subtitleBar ? renderSubtitleBar(marked, w, h, trimmed) : renderStudioCard(marked, w, h, trimmed)
     }
 
-    private static func denormalizePoint(_ norm: CGPoint, width: CGFloat, height: CGFloat) -> CGPoint {
-        // 归一化坐标原点在左上角，AppKit 绘图原点在左下角
-        CGPoint(x: norm.x * width, y: (1.0 - norm.y) * height)
-    }
-
-    private static func denormalizeRect(start: CGPoint, end: CGPoint, width: CGFloat, height: CGFloat) -> NSRect {
-        let p1 = denormalizePoint(start, width: width, height: height)
-        let p2 = denormalizePoint(end, width: width, height: height)
-        return NSRect(
-            x: min(p1.x, p2.x),
-            y: min(p1.y, p2.y),
-            width: abs(p2.x - p1.x),
-            height: abs(p2.y - p1.y)
-        )
+    private static func denormPt(_ n: CGPoint, _ w: CGFloat, _ h: CGFloat) -> CGPoint { CGPoint(x: n.x * w, y: (1 - n.y) * h) }
+    private static func denormRect(_ a: CGPoint, _ b: CGPoint, _ w: CGFloat, _ h: CGFloat) -> NSRect {
+        let p1 = denormPt(a, w, h), p2 = denormPt(b, w, h)
+        return NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
     }
 
     private static func drawArrow(from p1: CGPoint, to p2: CGPoint, lineWidth: CGFloat, color: NSColor) {
-        let dx = p2.x - p1.x
-        let dy = p2.y - p1.y
-        let length = hypot(dx, dy)
-        guard length >= 8 else { return }
-
-        let angle = atan2(dy, dx)
-        let headLength = min(length * 0.45, max(lineWidth * 4.2, 16))
-        let headAngle: CGFloat = .pi / 6.5
-
-        let shaftEnd = CGPoint(
-            x: p2.x - cos(angle) * headLength * 0.65,
-            y: p2.y - sin(angle) * headLength * 0.65
-        )
-        let line = NSBezierPath()
-        line.move(to: p1)
-        line.line(to: shaftEnd)
-        line.lineWidth = lineWidth
-        line.lineCapStyle = .round
-        color.setStroke()
-        line.stroke()
-
-        let wing1 = CGPoint(
-            x: p2.x - cos(angle - headAngle) * headLength,
-            y: p2.y - sin(angle - headAngle) * headLength
-        )
-        let wing2 = CGPoint(
-            x: p2.x - cos(angle + headAngle) * headLength,
-            y: p2.y - sin(angle + headAngle) * headLength
-        )
-        let head = NSBezierPath()
-        head.move(to: p2)
-        head.line(to: wing1)
-        head.line(to: wing2)
-        head.close()
-        color.setFill()
-        head.fill()
+        let dx = p2.x - p1.x, dy = p2.y - p1.y, len = hypot(dx, dy)
+        guard len >= 8 else { return }
+        let ang = atan2(dy, dx), hl = min(len * 0.45, max(lineWidth * 4.2, 16)), ha: CGFloat = .pi / 6.5
+        let line = NSBezierPath(); line.move(to: p1); line.line(to: CGPoint(x: p2.x - cos(ang) * hl * 0.65, y: p2.y - sin(ang) * hl * 0.65))
+        line.lineWidth = lineWidth; line.lineCapStyle = .round; color.setStroke(); line.stroke()
+        let head = NSBezierPath(); head.move(to: p2)
+        head.line(to: CGPoint(x: p2.x - cos(ang - ha) * hl, y: p2.y - sin(ang - ha) * hl))
+        head.line(to: CGPoint(x: p2.x - cos(ang + ha) * hl, y: p2.y - sin(ang + ha) * hl))
+        head.close(); color.setFill(); head.fill()
     }
 
-    private static func renderSubtitleBar(source: NSImage, width: CGFloat, height: CGFloat, note: String) -> NSImage {
-        let baseScale = max(1.0, min(width / 1000.0, 2.6))
-        let fontSize = round(26 * baseScale)
-        let padX = round(34 * baseScale)
-        let padY = round(24 * baseScale)
-        let accentBarW = round(6 * baseScale)
-        let accentGap = round(16 * baseScale)
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = round(8 * baseScale)
-        paragraph.alignment = .left
-
-        let displayText = note.isEmpty ? "（未填写口播说明）" : note
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: note.isEmpty ? NSColor.white.withAlphaComponent(0.55) : NSColor.white,
-            .paragraphStyle: paragraph
-        ]
-
-        let maxTextW = max(160, width - padX * 2 - accentBarW - accentGap)
-        let textBounds = (displayText as NSString).boundingRect(
-            with: NSSize(width: maxTextW, height: 1200),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
-        )
-
-        let footerH = max(round(88 * baseScale), ceil(textBounds.height) + padY * 2 + round(22 * baseScale))
-        let totalW = ceil(width)
-        let totalH = ceil(height + footerH)
-
+    private static func renderSubtitleBar(_ src: NSImage, _ w: CGFloat, _ h: CGFloat, _ note: String) -> NSImage {
+        let s = max(1.0, min(w / 1000.0, 2.6)), padX = round(34 * s), padY = round(24 * s), barW = round(6 * s), gap = round(16 * s)
+        let para = NSMutableParagraphStyle(); para.lineSpacing = round(8 * s)
+        let text = note.isEmpty ? "（未填写口播说明）" : note
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: round(26 * s), weight: .semibold), .foregroundColor: note.isEmpty ? NSColor.white.withAlphaComponent(0.55) : .white, .paragraphStyle: para]
+        let maxW = max(160, w - padX * 2 - barW - gap)
+        let tb = (text as NSString).boundingRect(with: NSSize(width: maxW, height: 1200), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+        let footH = max(round(88 * s), ceil(tb.height) + padY * 2 + round(22 * s))
+        let totalW = ceil(w), totalH = ceil(h + footH)
         return drawBitmap(width: Int(totalW), height: Int(totalH)) { _ in
-            NSColor(srgbRed: 0.09, green: 0.11, blue: 0.16, alpha: 1).setFill()
-            NSRect(x: 0, y: 0, width: totalW, height: totalH).fill()
-
-            source.draw(
-                in: NSRect(x: 0, y: footerH, width: totalW, height: height),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1.0
-            )
-
-            NSColor.white.withAlphaComponent(0.14).setFill()
-            NSRect(x: 0, y: footerH - 1, width: totalW, height: max(1, round(1.5 * baseScale))).fill()
-
-            let barH = max(round(28 * baseScale), ceil(textBounds.height))
-            let barY = (footerH - barH) / 2 + round(6 * baseScale)
-            let barPath = NSBezierPath(
-                roundedRect: NSRect(x: padX, y: barY, width: accentBarW, height: barH),
-                xRadius: accentBarW / 2,
-                yRadius: accentBarW / 2
-            )
+            NSColor(srgbRed: 0.09, green: 0.11, blue: 0.16, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: totalW, height: totalH).fill()
+            src.draw(in: NSRect(x: 0, y: footH, width: totalW, height: h), from: .zero, operation: .sourceOver, fraction: 1)
+            NSColor.white.withAlphaComponent(0.14).setFill(); NSRect(x: 0, y: footH - 1, width: totalW, height: max(1, round(1.5 * s))).fill()
+            let barH = max(round(28 * s), ceil(tb.height))
             NSColor(srgbRed: 0.98, green: 0.32, blue: 0.34, alpha: 1).setFill()
-            barPath.fill()
-
-            let textRect = NSRect(
-                x: padX + accentBarW + accentGap,
-                y: (footerH - ceil(textBounds.height)) / 2 + round(6 * baseScale),
-                width: maxTextW,
-                height: ceil(textBounds.height) + 4
-            )
-            (displayText as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
-
-            let stamp = currentTimeBadge() as NSString
-            let stampAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: round(14 * baseScale), weight: .medium),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.42)
-            ]
-            let sSize = stamp.size(withAttributes: stampAttrs)
-            stamp.draw(
-                at: NSPoint(x: totalW - padX - sSize.width, y: round(10 * baseScale)),
-                withAttributes: stampAttrs
-            )
+            NSBezierPath(roundedRect: NSRect(x: padX, y: (footH - barH) / 2 + round(6 * s), width: barW, height: barH), xRadius: barW / 2, yRadius: barW / 2).fill()
+            (text as NSString).draw(with: NSRect(x: padX + barW + gap, y: (footH - ceil(tb.height)) / 2 + round(6 * s), width: maxW, height: ceil(tb.height) + 4), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+            let df = DateFormatter(); df.dateFormat = "MM-dd HH:mm"
+            let stamp = "控台 · \(df.string(from: Date()))" as NSString
+            let sa: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: round(14 * s), weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.42)]
+            stamp.draw(at: NSPoint(x: totalW - padX - stamp.size(withAttributes: sa).width, y: round(10 * s)), withAttributes: sa)
         }
     }
 
-    private static func renderStudioCard(source: NSImage, width: CGFloat, height: CGFloat, note: String) -> NSImage {
-        let baseScale = max(1.0, min(width / 1000.0, 2.6))
-        let outerPad = round(54 * baseScale)
-        let cornerRadius = round(20 * baseScale)
-        let fontSize = round(25 * baseScale)
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = round(8 * baseScale)
-        paragraph.alignment = .center
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: paragraph
-        ]
-
-        let maxTextW = max(200, width)
-        let captionHeight: CGFloat
-        if note.isEmpty {
-            captionHeight = 0
-        } else {
-            let bounds = (note as NSString).boundingRect(
-                with: NSSize(width: maxTextW, height: 900),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: attrs
-            )
-            captionHeight = ceil(bounds.height) + round(36 * baseScale)
-        }
-
-        let totalW = ceil(width + outerPad * 2)
-        let totalH = ceil(height + outerPad * 2 + captionHeight)
-
+    private static func renderStudioCard(_ src: NSImage, _ w: CGFloat, _ h: CGFloat, _ note: String) -> NSImage {
+        let s = max(1.0, min(w / 1000.0, 2.6)), pad = round(54 * s), cr = round(20 * s)
+        let para = NSMutableParagraphStyle(); para.lineSpacing = round(8 * s); para.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: round(25 * s), weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: para]
+        let capH: CGFloat = note.isEmpty ? 0 : ceil((note as NSString).boundingRect(with: NSSize(width: max(200, w), height: 900), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs).height) + round(36 * s)
+        let totalW = ceil(w + pad * 2), totalH = ceil(h + pad * 2 + capH)
         return drawBitmap(width: Int(totalW), height: Int(totalH)) { ctx in
-            let colors = [
-                NSColor(srgbRed: 0.10, green: 0.14, blue: 0.28, alpha: 1).cgColor,
-                NSColor(srgbRed: 0.19, green: 0.25, blue: 0.48, alpha: 1).cgColor,
-                NSColor(srgbRed: 0.30, green: 0.24, blue: 0.54, alpha: 1).cgColor,
-            ] as CFArray
-            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1])!
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: 0),
-                end: CGPoint(x: totalW, y: totalH),
-                options: []
-            )
-
-            let imageRect = NSRect(x: outerPad, y: outerPad + captionHeight, width: width, height: height)
-            let clipPath = NSBezierPath(roundedRect: imageRect, xRadius: cornerRadius, yRadius: cornerRadius)
-
-            ctx.saveGState()
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.42)
-            shadow.shadowOffset = NSSize(width: 0, height: -round(16 * baseScale))
-            shadow.shadowBlurRadius = round(34 * baseScale)
-            shadow.set()
-            NSColor.black.setFill()
-            clipPath.fill()
-            ctx.restoreGState()
-
-            ctx.saveGState()
-            clipPath.addClip()
-            source.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            ctx.restoreGState()
-
-            clipPath.lineWidth = max(1.5, round(2 * baseScale))
-            NSColor.white.withAlphaComponent(0.24).setStroke()
-            clipPath.stroke()
-
-            if !note.isEmpty {
-                let textRect = NSRect(
-                    x: outerPad,
-                    y: round(outerPad * 0.65),
-                    width: maxTextW,
-                    height: captionHeight
-                )
-                (note as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
-            }
+            let colors = [NSColor(srgbRed: 0.10, green: 0.14, blue: 0.28, alpha: 1).cgColor, NSColor(srgbRed: 0.19, green: 0.25, blue: 0.48, alpha: 1).cgColor, NSColor(srgbRed: 0.30, green: 0.24, blue: 0.54, alpha: 1).cgColor] as CFArray
+            ctx.drawLinearGradient(CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1])!, start: .zero, end: CGPoint(x: totalW, y: totalH), options: [])
+            let imgR = NSRect(x: pad, y: pad + capH, width: w, height: h), clip = NSBezierPath(roundedRect: imgR, xRadius: cr, yRadius: cr)
+            ctx.saveGState(); let sh = NSShadow(); sh.shadowColor = NSColor.black.withAlphaComponent(0.42); sh.shadowOffset = NSSize(width: 0, height: -round(16 * s)); sh.shadowBlurRadius = round(34 * s); sh.set(); NSColor.black.setFill(); clip.fill(); ctx.restoreGState()
+            ctx.saveGState(); clip.addClip(); src.draw(in: imgR, from: .zero, operation: .sourceOver, fraction: 1); ctx.restoreGState()
+            clip.lineWidth = max(1.5, round(2 * s)); NSColor.white.withAlphaComponent(0.24).setStroke(); clip.stroke()
+            if !note.isEmpty { (note as NSString).draw(with: NSRect(x: pad, y: round(pad * 0.65), width: max(200, w), height: capH), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs) }
         }
     }
 
     private static func drawBitmap(width: Int, height: Int, body: (CGContext) -> Void) -> NSImage {
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: width,
-            pixelsHigh: height,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )!
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         rep.size = NSSize(width: width, height: height)
-
-        NSGraphicsContext.saveGraphicsState()
-        let gctx = NSGraphicsContext(bitmapImageRep: rep)!
-        NSGraphicsContext.current = gctx
-        body(gctx.cgContext)
-        NSGraphicsContext.restoreGraphicsState()
-
-        let img = NSImage(size: NSSize(width: width, height: height))
-        img.addRepresentation(rep)
-        return img
+        NSGraphicsContext.saveGraphicsState(); let g = NSGraphicsContext(bitmapImageRep: rep)!; NSGraphicsContext.current = g; body(g.cgContext); NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: NSSize(width: width, height: height)); img.addRepresentation(rep); return img
     }
 
     static func savePNG(image: NSImage, toDirectory dir: String) throws -> String {
-        let fm = FileManager.default
-        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let df = DateFormatter()
-        df.dateFormat = "yyyyMMdd_HHmmss"
-        let fileName = "口播批注_\(df.string(from: Date())).png"
-        let targetURL = URL(fileURLWithPath: dir).appendingPathComponent(fileName)
-
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let df = DateFormatter(); df.dateFormat = "yyyyMMdd_HHmmss"
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("口播批注_\(df.string(from: Date())).png")
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "ControlForge.Annotator", code: 2, userInfo: [NSLocalizedDescriptionKey: "导出批注 PNG 失败"])
         }
-        try png.write(to: targetURL, options: .atomic)
-        return targetURL.path
-    }
-
-    private static func currentTimeBadge() -> String {
-        let df = DateFormatter()
-        df.dateFormat = "MM-dd HH:mm"
-        return "控台 · \(df.string(from: Date()))"
+        try png.write(to: url, options: .atomic)
+        return url.path
     }
 }
 
-/// 独立口播与轻量涂鸦批注窗口管理器：关闭立刻停麦并销毁窗口，零后台驻留。
 @MainActor
 final class VoiceAnnotatorController {
     private var window: NSWindow?
     private var activeSpeech: OnDemandSpeechRecognizer?
 
-    func open(
-        imagePath: String,
-        saveDirectory: String,
-        deleteSourceAfterClose: Bool,
-        onSaved: @escaping (_ savedPath: String, _ note: String, _ shouldPin: Bool, _ addToBasket: Bool) -> Void
-    ) {
+    func open(imagePath: String, saveDirectory: String, deleteSourceAfterClose: Bool,
+              onSaved: @escaping (_ savedPath: String, _ note: String, _ shouldPin: Bool, _ addToBasket: Bool) -> Void) {
         close()
-        guard let sourceImage = NSImage(contentsOfFile: imagePath) else {
-            return
-        }
-
+        guard let sourceImage = NSImage(contentsOfFile: imagePath) else { return }
         let speech = OnDemandSpeechRecognizer()
-        self.activeSpeech = speech
-
-        let contentView = VoiceAnnotatorView(
-            sourceImage: sourceImage,
-            speech: speech,
-            onFinish: { [weak self] style, markups, note, shouldPin, addToBasket in
-                guard let self else { return }
-                speech.stopListening()
-                let rendered = AnnotationImageRenderer.render(
-                    sourceImage: sourceImage,
-                    markups: markups,
-                    note: note,
-                    style: style
-                )
-                if let savedPath = try? AnnotationImageRenderer.savePNG(image: rendered, toDirectory: saveDirectory) {
-                    _ = SystemHardware.copyImageFileToPasteboard(path: savedPath)
-                    onSaved(savedPath, note, shouldPin, addToBasket)
-                }
-                if deleteSourceAfterClose {
-                    try? FileManager.default.removeItem(atPath: imagePath)
-                }
-                self.close()
-            },
-            onCancel: { [weak self] in
-                speech.stopListening()
-                if deleteSourceAfterClose {
-                    try? FileManager.default.removeItem(atPath: imagePath)
-                }
-                self?.close()
+        activeSpeech = speech
+        let view = VoiceAnnotatorView(sourceImage: sourceImage, speech: speech, onFinish: { [weak self] style, markups, note, shouldPin, addToBasket in
+            guard let self else { return }
+            speech.stopListening()
+            let rendered = AnnotationImageRenderer.render(sourceImage: sourceImage, markups: markups, note: note, style: style)
+            if let saved = try? AnnotationImageRenderer.savePNG(image: rendered, toDirectory: saveDirectory) {
+                _ = SystemHardware.copyImageFileToPasteboard(path: saved)
+                onSaved(saved, note, shouldPin, addToBasket)
             }
-        )
-
-        let host = NSHostingController(rootView: contentView)
-        let win = NSWindow(contentViewController: host)
-        win.title = "口播与涂鸦批注 · 控台"
-        win.styleMask = [.titled, .closable, .fullSizeContentView]
-        win.titlebarAppearsTransparent = true
-        win.isMovableByWindowBackground = true
-        win.level = .floating
-        win.setContentSize(NSSize(width: 620, height: 590))
-        win.center()
-
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-        self.window = win
+            if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
+            self.close()
+        }, onCancel: { [weak self] in
+            speech.stopListening()
+            if deleteSourceAfterClose { try? FileManager.default.removeItem(atPath: imagePath) }
+            self?.close()
+        })
+        let win = NSWindow(contentViewController: NSHostingController(rootView: view))
+        win.title = "口播与涂鸦批注 · 控台"; win.styleMask = [.titled, .closable, .fullSizeContentView]
+        win.titlebarAppearsTransparent = true; win.isMovableByWindowBackground = true; win.level = .floating
+        win.setContentSize(NSSize(width: 660, height: 610)); win.center()
+        NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil)
+        window = win
     }
 
-    func close() {
-        activeSpeech?.stopListening()
-        activeSpeech = nil
-        window?.orderOut(nil)
-        window = nil
-    }
+    func close() { activeSpeech?.stopListening(); activeSpeech = nil; window?.orderOut(nil); window = nil }
 }
 
 private struct VoiceAnnotatorView: View {
@@ -624,256 +337,150 @@ private struct VoiceAnnotatorView: View {
     @State private var style: AnnotationStyle = .subtitleBar
     @State private var activeTool: MarkupTool = .rect
     @State private var markups: [ImageMarkup] = []
-    @State private var draftMarkup: ImageMarkup? = nil
+    @State private var redoStack: [ImageMarkup] = []
+    @State private var draftMarkup: ImageMarkup?
+    @State private var stampText = "重点"
     @State private var alsoAddToBasket = false
 
-    private var bakedImage: NSImage {
-        AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: markups)
-    }
+    private var bakedImage: NSImage { AnnotationImageRenderer.bakeMarkups(onto: sourceImage, markups: markups) }
+    private var nextStepNumber: Int { markups.filter { $0.tool == .step }.count + 1 }
 
     var body: some View {
-        VStack(spacing: 11) {
-            // 顶部涂鸦工具条：红框 / 箭头 / 马赛克 / 撤销 / 清空
-            HStack(spacing: 6) {
+        VStack(spacing: 10) {
+            HStack(spacing: 5) {
                 ForEach(MarkupTool.allCases) { tool in
-                    Button {
-                        activeTool = tool
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: tool.symbol)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(tool.rawValue)
-                                .font(.system(size: 11.5, weight: .medium))
+                    Button { activeTool = tool } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: tool.symbol).font(.system(size: 10.5, weight: .semibold))
+                            Text(tool.rawValue).font(.system(size: 11, weight: .medium))
                         }
                         .foregroundColor(activeTool == tool ? .white : .primary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
                         .background(activeTool == tool ? Color.accentColor : Color.primary.opacity(0.08))
                         .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    }.buttonStyle(.plain)
                 }
-
                 Spacer()
-
-                Button {
-                    if !markups.isEmpty { markups.removeLast() }
-                } label: {
-                    Label("撤销", systemImage: "arrow.uturn.backward")
-                        .font(.system(size: 11.5))
-                }
-                .disabled(markups.isEmpty)
-                .controlSize(.small)
-
-                Button("清空涂鸦") {
-                    markups.removeAll()
-                }
-                .disabled(markups.isEmpty)
-                .controlSize(.small)
+                Button { if let last = markups.popLast() { redoStack.append(last) } } label: { Image(systemName: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: .command).disabled(markups.isEmpty).controlSize(.small).help("撤销 (⌘Z)")
+                Button { if let next = redoStack.popLast() { markups.append(next) } } label: { Image(systemName: "arrow.uturn.forward") }
+                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(redoStack.isEmpty).controlSize(.small).help("重做 (⇧⌘Z)")
+                Button("清空") { markups.removeAll(); redoStack.removeAll() }.disabled(markups.isEmpty).controlSize(.small)
             }
 
-            // 中央可交互涂鸦画布（在原图上精准拖拽拉框/画箭头/打马赛克）
+            if activeTool == .text {
+                HStack(spacing: 8) {
+                    Text("便签内容:").font(.system(size: 11)).foregroundColor(.secondary)
+                    TextField("输入文字后点击图中任意位置贴上", text: $stampText).textFieldStyle(.roundedBorder).font(.system(size: 11.5))
+                }
+            }
+
             GeometryReader { geo in
-                let fitRect = aspectFitRect(imageSize: sourceImage.size, containerSize: geo.size)
+                let fit = aspectFitRect(sourceImage.size, geo.size)
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.black.opacity(0.10))
-
-                    Image(nsImage: bakedImage)
-                        .resizable()
-                        .frame(width: fitRect.width, height: fitRect.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .position(x: fitRect.midX, y: fitRect.midY)
-
-                    // 拖拽中的实时预览层
-                    if let draft = draftMarkup {
-                        DraftMarkupOverlay(markup: draft, imageRect: fitRect)
-                    }
+                    RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.10))
+                    Image(nsImage: bakedImage).resizable().frame(width: fit.width, height: fit.height).clipShape(RoundedRectangle(cornerRadius: 6)).position(x: fit.midX, y: fit.midY)
+                    if let d = draftMarkup { DraftMarkupOverlay(markup: d, imageRect: fit) }
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 3)
-                        .onChanged { value in
-                            guard activeTool != .none, fitRect.width > 4, fitRect.height > 4 else { return }
-                            let start = normalize(point: value.startLocation, in: fitRect)
-                            let end = normalize(point: value.location, in: fitRect)
-                            draftMarkup = ImageMarkup(tool: activeTool, start: start, end: end)
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in
+                            guard activeTool != .none, fit.width > 4, fit.height > 4 else { return }
+                            if activeTool == .step || activeTool == .text { return }
+                            draftMarkup = ImageMarkup(tool: activeTool, start: norm(v.startLocation, fit), end: norm(v.location, fit))
                         }
-                        .onEnded { value in
-                            guard activeTool != .none, fitRect.width > 4, fitRect.height > 4 else {
-                                draftMarkup = nil
-                                return
-                            }
-                            let start = normalize(point: value.startLocation, in: fitRect)
-                            let end = normalize(point: value.location, in: fitRect)
-                            if hypot(end.x - start.x, end.y - start.y) > 0.012 {
-                                markups.append(ImageMarkup(tool: activeTool, start: start, end: end))
+                        .onEnded { v in
+                            guard activeTool != .none, fit.width > 4, fit.height > 4 else { draftMarkup = nil; return }
+                            let s = norm(v.startLocation, fit), e = norm(v.location, fit)
+                            if activeTool == .step {
+                                markups.append(ImageMarkup(tool: .step, start: e, end: e, label: "\(nextStepNumber)"))
+                                redoStack.removeAll()
+                            } else if activeTool == .text {
+                                let txt = stampText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !txt.isEmpty { markups.append(ImageMarkup(tool: .text, start: e, end: e, label: txt)); redoStack.removeAll() }
+                            } else if hypot(e.x - s.x, e.y - s.y) > 0.012 {
+                                markups.append(ImageMarkup(tool: activeTool, start: s, end: e)); redoStack.removeAll()
                             }
                             draftMarkup = nil
                         }
                 )
-            }
-            .frame(height: 290)
+            }.frame(height: 300)
 
-            // 模板切换 + 口播录制主按钮
             HStack(spacing: 10) {
-                Picker("成图风格", selection: $style) {
-                    ForEach(AnnotationStyle.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 204)
-
+                Picker("成图风格", selection: $style) { ForEach(AnnotationStyle.allCases) { Text($0.rawValue).tag($0) } }
+                    .pickerStyle(.segmented).frame(width: 268)
                 Spacer()
-
-                Button {
-                    speech.toggleListening()
-                } label: {
+                Button { speech.toggleListening() } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: speech.isListening ? "stop.circle.fill" : "mic.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(speech.isListening ? "停止口播" : "开始口播说话")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(speech.isListening ? Color.red : Color.accentColor)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                        Image(systemName: speech.isListening ? "stop.circle.fill" : "mic.fill").font(.system(size: 13, weight: .semibold))
+                        Text(speech.isListening ? "停止口播" : "开始口播说话").font(.system(size: 12, weight: .semibold))
+                    }.foregroundColor(.white).padding(.horizontal, 13).padding(.vertical, 6.5)
+                        .background(speech.isListening ? Color.red : Color.accentColor).clipShape(Capsule())
+                }.buttonStyle(.plain)
             }
 
-            // 状态提示与可编辑口播文本框
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Circle()
-                        .fill(speech.isListening ? Color.red : Color.green)
-                        .frame(width: 6, height: 6)
-                    Text(speech.statusHint)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+                    Circle().fill(speech.isListening ? Color.red : Color.green).frame(width: 6, height: 6)
+                    Text(speech.statusHint).font(.system(size: 11)).foregroundColor(.secondary)
                     Spacer()
                     if !speech.transcript.isEmpty {
-                        Button("清空文字") {
-                            speech.transcript = ""
-                        }
-                        .font(.system(size: 11))
-                        .buttonStyle(.plain)
-                        .foregroundColor(.secondary)
+                        Button("清空文字") { speech.transcript = "" }.font(.system(size: 11)).buttonStyle(.plain).foregroundColor(.secondary)
                     }
                 }
-
-                TextEditor(text: $speech.transcript)
-                    .font(.system(size: 13))
-                    .frame(height: 66)
-                    .padding(6)
+                TextEditor(text: $speech.transcript).font(.system(size: 13)).frame(height: 62).padding(6)
                     .background(Color.primary.opacity(0.05))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(speech.isListening ? Color.red.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 1)
-                    )
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(speech.isListening ? Color.red.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            // 底部交付动作栏
             HStack(spacing: 10) {
-                Toggle("同时加入 AI Agent 素材篮", isOn: $alsoAddToBasket)
-                    .font(.system(size: 11.5))
-
+                Toggle("同时加入 AI Agent 素材篮", isOn: $alsoAddToBasket).font(.system(size: 11.5))
                 Spacer()
-
-                Button("取消") {
-                    onCancel()
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button("保存并钉屏") {
-                    onFinish(style, markups, speech.transcript, true, alsoAddToBasket)
-                }
-
-                Button("保存并复制") {
-                    onFinish(style, markups, speech.transcript, false, alsoAddToBasket)
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                Button("取消", action: onCancel).keyboardShortcut(.cancelAction)
+                Button("保存并钉屏") { onFinish(style, markups, speech.transcript, true, alsoAddToBasket) }
+                Button("保存并复制") { onFinish(style, markups, speech.transcript, false, alsoAddToBasket) }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
-        }
-        .padding(16)
-        .frame(width: 620, height: 590)
+        }.padding(15).frame(width: 660, height: 610)
     }
 
-    private func aspectFitRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
-        let pad: CGFloat = 10
-        let availW = max(20, containerSize.width - pad * 2)
-        let availH = max(20, containerSize.height - pad * 2)
-        let imgW = max(1, imageSize.width)
-        let imgH = max(1, imageSize.height)
-        let scale = min(availW / imgW, availH / imgH)
-        let w = imgW * scale
-        let h = imgH * scale
-        return CGRect(
-            x: (containerSize.width - w) / 2,
-            y: (containerSize.height - h) / 2,
-            width: w,
-            height: h
-        )
+    private func aspectFitRect(_ img: CGSize, _ box: CGSize) -> CGRect {
+        let sc = min(max(20, box.width - 20) / max(1, img.width), max(20, box.height - 20) / max(1, img.height))
+        let w = img.width * sc, h = img.height * sc
+        return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
-
-    private func normalize(point: CGPoint, in rect: CGRect) -> CGPoint {
-        let nx = min(max((point.x - rect.minX) / rect.width, 0), 1)
-        let ny = min(max((point.y - rect.minY) / rect.height, 0), 1)
-        return CGPoint(x: nx, y: ny)
+    private func norm(_ p: CGPoint, _ r: CGRect) -> CGPoint {
+        CGPoint(x: min(max((p.x - r.minX) / r.width, 0), 1), y: min(max((p.y - r.minY) / r.height, 0), 1))
     }
 }
 
 private struct DraftMarkupOverlay: View {
     let markup: ImageMarkup
     let imageRect: CGRect
-
     var body: some View {
-        let p1 = CGPoint(
-            x: imageRect.minX + markup.start.x * imageRect.width,
-            y: imageRect.minY + markup.start.y * imageRect.height
-        )
-        let p2 = CGPoint(
-            x: imageRect.minX + markup.end.x * imageRect.width,
-            y: imageRect.minY + markup.end.y * imageRect.height
-        )
-        let box = CGRect(
-            x: min(p1.x, p2.x),
-            y: min(p1.y, p2.y),
-            width: abs(p2.x - p1.x),
-            height: abs(p2.y - p1.y)
-        )
-
+        let p1 = CGPoint(x: imageRect.minX + markup.start.x * imageRect.width, y: imageRect.minY + markup.start.y * imageRect.height)
+        let p2 = CGPoint(x: imageRect.minX + markup.end.x * imageRect.width, y: imageRect.minY + markup.end.y * imageRect.height)
+        let box = CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
         Canvas { ctx, _ in
             switch markup.tool {
-            case .rect:
-                let path = Path(roundedRect: box, cornerRadius: 4)
-                ctx.stroke(path, with: .color(.red), lineWidth: 2.5)
+            case .rect: ctx.stroke(Path(roundedRect: box, cornerRadius: 4), with: .color(.red), lineWidth: 2.5)
+            case .highlight: ctx.fill(Path(roundedRect: box, cornerRadius: 3), with: .color(.yellow.opacity(0.4)))
             case .mosaic:
-                let path = Path(roundedRect: box, cornerRadius: 3)
-                ctx.fill(path, with: .color(.black.opacity(0.45)))
-                ctx.stroke(path, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                let p = Path(roundedRect: box, cornerRadius: 3)
+                ctx.fill(p, with: .color(.black.opacity(0.45)))
+                ctx.stroke(p, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
             case .arrow:
-                var line = Path()
-                line.move(to: p1)
-                line.addLine(to: p2)
-                ctx.stroke(line, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
-                let angle = atan2(p2.y - p1.y, p2.x - p1.x)
-                let len: CGFloat = 13
-                var head = Path()
-                head.move(to: p2)
-                head.addLine(to: CGPoint(x: p2.x - cos(angle - 0.5) * len, y: p2.y - sin(angle - 0.5) * len))
-                head.addLine(to: CGPoint(x: p2.x - cos(angle + 0.5) * len, y: p2.y - sin(angle + 0.5) * len))
-                head.closeSubpath()
-                ctx.fill(head, with: .color(.red))
-            case .none:
-                break
+                var l = Path(); l.move(to: p1); l.addLine(to: p2)
+                ctx.stroke(l, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                let a = atan2(p2.y - p1.y, p2.x - p1.x), len: CGFloat = 13
+                var h = Path(); h.move(to: p2)
+                h.addLine(to: CGPoint(x: p2.x - cos(a - 0.5) * len, y: p2.y - sin(a - 0.5) * len))
+                h.addLine(to: CGPoint(x: p2.x - cos(a + 0.5) * len, y: p2.y - sin(a + 0.5) * len)); h.closeSubpath()
+                ctx.fill(h, with: .color(.red))
+            case .step, .text, .none: break
             }
-        }
-        .allowsHitTesting(false)
+        }.allowsHitTesting(false)
     }
 }

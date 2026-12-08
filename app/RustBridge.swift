@@ -4,63 +4,23 @@ import Foundation
 import SwiftUI
 
 struct RecorderSnapshot: Codable, Equatable {
-    let phase: String
-    let mode: String
-    let output_path: String?
-    let pid: UInt32?
-    let elapsed_secs: UInt64
-    let started_epoch: UInt64?
-    let with_mic: Bool
-    let show_clicks: Bool
-    let region: ScreenCaptureRect?
-    let last_error: String?
-    let last_finished_path: String?
-    let external_capture_count: Int
-
+    let phase: String; let mode: String; let output_path: String?; let pid: UInt32?
+    let elapsed_secs: UInt64; let started_epoch: UInt64?; let with_mic: Bool; let show_clicks: Bool
+    let region: ScreenCaptureRect?; let last_error: String?; let last_finished_path: String?; let external_capture_count: Int
     var isRecording: Bool { phase == "recording" }
     var isStopping: Bool { phase == "stopping" }
+    static let idle = RecorderSnapshot(phase: "idle", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: nil, last_finished_path: nil, external_capture_count: 0)
 }
 
-struct WifiSnapshot: Codable, Equatable {
-    let available: Bool
-    let device: String?
-    let powered_on: Bool
-    let network_name: String?
-}
+struct WifiSnapshot: Codable, Equatable { let available: Bool; let device: String?; let powered_on: Bool; let network_name: String? }
 
 struct ConfigSnapshot: Codable, Equatable {
-    var screenshot_dir: String
-    var recording_dir: String
-    var auto_copy_screenshot: Bool
-    var record_microphone: Bool
-    var record_system_audio: Bool
-    var show_clicks_in_recording: Bool
-    var auto_analyze_capture: Bool
-    var rename_analyzed_files: Bool
-    var naming_style: String
+    var screenshot_dir = ""; var recording_dir = ""; var auto_copy_screenshot = true
+    var record_microphone = false; var record_system_audio = false; var show_clicks_in_recording = false
+    var auto_analyze_capture = true; var rename_analyzed_files = true
+    var naming_style = "date_first"; var recording_preset = "balanced"
 
-    init(
-        screenshot_dir: String,
-        recording_dir: String,
-        auto_copy_screenshot: Bool,
-        record_microphone: Bool,
-        record_system_audio: Bool = false,
-        show_clicks_in_recording: Bool,
-        auto_analyze_capture: Bool = true,
-        rename_analyzed_files: Bool = true,
-        naming_style: String = "date_first"
-    ) {
-        self.screenshot_dir = screenshot_dir
-        self.recording_dir = recording_dir
-        self.auto_copy_screenshot = auto_copy_screenshot
-        self.record_microphone = record_microphone
-        self.record_system_audio = record_system_audio
-        self.show_clicks_in_recording = show_clicks_in_recording
-        self.auto_analyze_capture = auto_analyze_capture
-        self.rename_analyzed_files = rename_analyzed_files
-        self.naming_style = naming_style
-    }
-
+    init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         screenshot_dir = try c.decodeIfPresent(String.self, forKey: .screenshot_dir) ?? ""
@@ -72,176 +32,39 @@ struct ConfigSnapshot: Codable, Equatable {
         auto_analyze_capture = try c.decodeIfPresent(Bool.self, forKey: .auto_analyze_capture) ?? true
         rename_analyzed_files = try c.decodeIfPresent(Bool.self, forKey: .rename_analyzed_files) ?? true
         naming_style = try c.decodeIfPresent(String.self, forKey: .naming_style) ?? "date_first"
+        recording_preset = try c.decodeIfPresent(String.self, forKey: .recording_preset) ?? "balanced"
     }
 }
 
 struct HistoryItem: Codable, Identifiable, Equatable {
-    let id: String
-    let kind: String
-    let mode: String
-    let path: String
-    let created_at_epoch: UInt64
-    let size_bytes: UInt64
-    let duration_secs: UInt64?
-    let display_title: String?
-    let content_date: String?
-    let category: String?
-    let app_name: String?
-    let summary: String?
-
-    init(
-        id: String,
-        kind: String,
-        mode: String,
-        path: String,
-        created_at_epoch: UInt64,
-        size_bytes: UInt64,
-        duration_secs: UInt64?,
-        display_title: String? = nil,
-        content_date: String? = nil,
-        category: String? = nil,
-        app_name: String? = nil,
-        summary: String? = nil
-    ) {
-        self.id = id
-        self.kind = kind
-        self.mode = mode
-        self.path = path
-        self.created_at_epoch = created_at_epoch
-        self.size_bytes = size_bytes
-        self.duration_secs = duration_secs
-        self.display_title = display_title
-        self.content_date = content_date
-        self.category = category
-        self.app_name = app_name
-        self.summary = summary
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        kind = try c.decode(String.self, forKey: .kind)
-        mode = try c.decode(String.self, forKey: .mode)
-        path = try c.decode(String.self, forKey: .path)
-        created_at_epoch = try c.decode(UInt64.self, forKey: .created_at_epoch)
-        size_bytes = try c.decode(UInt64.self, forKey: .size_bytes)
-        duration_secs = try c.decodeIfPresent(UInt64.self, forKey: .duration_secs)
-        display_title = try c.decodeIfPresent(String.self, forKey: .display_title)
-        content_date = try c.decodeIfPresent(String.self, forKey: .content_date)
-        category = try c.decodeIfPresent(String.self, forKey: .category)
-        app_name = try c.decodeIfPresent(String.self, forKey: .app_name)
-        summary = try c.decodeIfPresent(String.self, forKey: .summary)
-    }
-
-    var fileName: String {
-        URL(fileURLWithPath: path).lastPathComponent
-    }
+    let id: String; let kind: String; let mode: String; let path: String
+    let created_at_epoch: UInt64; let size_bytes: UInt64; let duration_secs: UInt64?
+    let display_title: String?; let content_date: String?; let category: String?; let app_name: String?; let summary: String?
+    var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
+    var searchableText: String { [fileName, display_title, category, app_name, content_date, summary].compactMap { $0 }.joined(separator: " ").lowercased() }
 }
 
-struct CoreSnapshot: Codable {
-    let ok: Bool
-    let recorder: RecorderSnapshot
-    let keep_awake: Bool
-    let wifi: WifiSnapshot
-    let dark_mode: Bool
-    let config: ConfigSnapshot
-    let history: [HistoryItem]
+struct VideoBasketItem: Identifiable, Codable, Equatable {
+    let id: String; var sourcePath: String; let kind: String; var note: String; let durationSecs: UInt64?
+    var displayTitle: String? = nil; var category: String? = nil; var contentDate: String? = nil
+    var capturedAt: String? = nil; var appName: String? = nil; var summary: String? = nil
+    var fileName: String { URL(fileURLWithPath: sourcePath).lastPathComponent }
 }
 
-struct LightSnapshot: Codable {
-    let ok: Bool
-    let recorder: RecorderSnapshot
-    let keep_awake: Bool
-    let config: ConfigSnapshot
-    let history: [HistoryItem]
-}
-
-struct GenericActionResponse: Codable {
-    let ok: Bool
-    let message: String
-    let cancelled: Bool?
-    let path: String?
-    let mode: String?
-    let auto_copy: Bool?
-    let forced_kill: Bool?
-    let duration_secs: UInt64?
-}
-
-enum ToastKind {
-    case info
-    case success
-    case warning
-    case error
-}
-
-struct ToastMessage: Equatable {
-    let text: String
-    let kind: ToastKind
-}
-
-enum DebugLogger {
-    private static let logURL: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ControlForge", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("debug.log")
-    }()
-
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        return f
-    }()
-
-    static func log(_ message: String) {
-        let line = "[\(formatter.string(from: Date()))] \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
-        if FileManager.default.fileExists(atPath: logURL.path) {
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
-               let size = attrs[.size] as? UInt64, size > 256_000 {
-                try? data.write(to: logURL, options: .atomic)
-                return
-            }
-            if let handle = try? FileHandle(forWritingTo: logURL) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-            }
-        } else {
-            try? data.write(to: logURL, options: .atomic)
-        }
-    }
-}
+struct CoreSnapshot: Codable { let ok: Bool; let recorder: RecorderSnapshot; let keep_awake: Bool; let wifi: WifiSnapshot; let dark_mode: Bool; let config: ConfigSnapshot; let history: [HistoryItem] }
+struct LightSnapshot: Codable { let ok: Bool; let recorder: RecorderSnapshot; let keep_awake: Bool; let config: ConfigSnapshot; let history: [HistoryItem] }
+struct GenericActionResponse: Codable { let ok: Bool; let message: String; let cancelled: Bool?; let path: String?; let mode: String?; let auto_copy: Bool?; let forced_kill: Bool?; let duration_secs: UInt64? }
+enum ToastKind { case info, success, warning, error }
+struct ToastMessage: Equatable { let text: String; let kind: ToastKind }
 
 final class ControlCenterStore: ObservableObject {
-    @Published var recorder = RecorderSnapshot(
-        phase: "idle",
-        mode: "",
-        output_path: nil,
-        pid: nil,
-        elapsed_secs: 0,
-        started_epoch: nil,
-        with_mic: false,
-        show_clicks: false,
-        region: nil,
-        last_error: nil,
-        last_finished_path: nil,
-        external_capture_count: 0
-    )
+    @Published var recorder = RecorderSnapshot.idle
     @Published var keepAwake = false
     @Published var wifi = WifiSnapshot(available: false, device: nil, powered_on: false, network_name: nil)
     @Published var darkMode = false
-    @Published var config = ConfigSnapshot(
-        screenshot_dir: "",
-        recording_dir: "",
-        auto_copy_screenshot: true,
-        record_microphone: false,
-        record_system_audio: false,
-        show_clicks_in_recording: false
-    )
+    @Published var config = ConfigSnapshot()
     @Published var history: [HistoryItem] = []
 
-    // 原生硬件状态与权限状态
     @Published var hasScreenPermission = SystemHardware.hasScreenCapturePermission()
     @Published var launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
     @Published var outputDevices: [AudioOutputDevice] = []
@@ -249,349 +72,247 @@ final class ControlCenterStore: ObservableObject {
     @Published var outputVolume: Float = 0.5
     @Published var outputMuted = false
     @Published var inputMuted = false
-    @Published var brightness: Float? = nil
+    @Published var brightness: Float?
     @Published var bluetooth = BluetoothHardwareState(available: false, poweredOn: false)
 
-    // 交互状态（拆开截屏锁与录屏锁，避免互相阻塞）
     @Published var isScreenshotRunning = false
     @Published var isRecordingTransition = false
-    @Published var toast: ToastMessage? = nil
-    @Published var transientStatusBarText: String? = nil
-
-    // v0.3.0 零后台代价扩展状态（贴图与 AI 视频素材篮）
+    @Published var isNativeSystemAudioRecording = false
+    @Published var toast: ToastMessage?
+    @Published var transientStatusBarText: String?
     @Published var videoBasket: [VideoBasketItem] = []
     @Published var pinnedCount = 0
     @Published var analyzingPaths: Set<String> = []
 
-    var isBusy: Bool { isScreenshotRunning || isRecordingTransition }
-
     var onStatusBarNeedUpdate: (() -> Void)?
     var onGlobalFeedback: ((String, ToastKind) -> Void)?
     var onPermissionBlocked: (() -> Void)?
+    var onQuickCaptureBar: ((String) -> Void)?
 
-    // 拆分为独立队列：巡检、截屏、录屏、开关、离线分析互不阻塞
     private let pollQueue = DispatchQueue(label: "com.controlforge.poll", qos: .utility)
-    private let screenshotQueue = DispatchQueue(label: "com.controlforge.screenshot", qos: .userInitiated)
-    private let recordQueue = DispatchQueue(label: "com.controlforge.record", qos: .userInitiated)
-    private let controlQueue = DispatchQueue(label: "com.controlforge.control", qos: .userInitiated)
-    private let analysisQueue = DispatchQueue(label: "com.controlforge.analysis", qos: .utility)
+    private let shotQueue = DispatchQueue(label: "com.controlforge.screenshot", qos: .userInitiated)
+    private let recQueue = DispatchQueue(label: "com.controlforge.record", qos: .userInitiated)
+    private let ctrlQueue = DispatchQueue(label: "com.controlforge.control", qos: .userInitiated)
+    private let analyzeQueue = DispatchQueue(label: "com.controlforge.analysis", qos: .utility)
 
     private let regionSelector = RegionSelectionController()
     private let recordingBorder = RecordingBorderOverlay()
     private let systemAudioRecorder = NativeSystemAudioRecorder()
-    @Published var isNativeSystemAudioRecording = false
     private var pinManager: PinnedImageManager?
     private var voiceAnnotator: VoiceAnnotatorController?
-    private var batchOrganizerController: BatchOrganizerController?
-    private var recordingContextTracker: RecordingContextTracker?
-    private var recordingSampleTick = 0
+    private var batchOrganizer: BatchOrganizerController?
+    private var recordingTracker: RecordingContextTracker?
     private var pollTimer: Timer?
-    private var toastClearWork: DispatchWorkItem?
-    private var statusBadgeClearWork: DispatchWorkItem?
-    private var pollTickCount = 0
+    private var toastWork: DispatchWorkItem?
+    private var badgeWork: DispatchWorkItem?
+    private var pollTick = 0
+    private var sampleTick = 0
 
     init() {
         cf_init()
-        DebugLogger.log("控台启动，当前录屏权限=\(hasScreenPermission)")
         systemAudioRecorder.onUnexpectedStop = { [weak self] msg in
             guard let self else { return }
-            self.isNativeSystemAudioRecording = false
-            self.recordingBorder.hide()
-            self.recorder = RecorderSnapshot(
-                phase: "error",
-                mode: "",
-                output_path: nil,
-                pid: nil,
-                elapsed_secs: 0,
-                started_epoch: nil,
-                with_mic: false,
-                show_clicks: false,
-                region: nil,
-                last_error: msg,
-                last_finished_path: self.recorder.last_finished_path,
-                external_capture_count: self.recorder.external_capture_count
-            )
-            self.showToast(msg, kind: .error, duration: 4.5, showFloatingHUD: true)
-            self.onStatusBarNeedUpdate?()
+            self.isNativeSystemAudioRecording = false; self.recordingBorder.hide()
+            self.recorder = RecorderSnapshot(phase: "error", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: msg, last_finished_path: self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+            self.showToast(msg, kind: .error, duration: 4.5, hud: true); self.onStatusBarNeedUpdate?()
         }
         refreshAll()
-        startPolling()
-    }
-
-    deinit {
-        pollTimer?.invalidate()
-        recordingBorder.hide()
-        systemAudioRecorder.forceAbort()
-        cf_shutdown()
-    }
-
-    private func startPolling() {
-        pollTimer?.invalidate()
-        // 空闲时仅 1.5s 跑一次纯内存零进程轻量巡检，录屏中才高频刷新秒表并采样焦点窗口上下文
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.pollTickCount += 1
+            self.pollTick += 1
             if self.isNativeSystemAudioRecording || self.recorder.isRecording {
-                self.recordingSampleTick += 1
-                if self.recordingSampleTick % 5 == 0, let tracker = self.recordingContextTracker {
-                    self.pollQueue.async {
-                        tracker.sample()
-                    }
-                }
-            } else if self.recordingSampleTick != 0 {
-                self.recordingSampleTick = 0
-            }
-            if self.isNativeSystemAudioRecording {
-                self.syncNativeRecordingTick()
-                return
-            }
-            if self.recorder.isRecording || self.recorder.isStopping || self.pollTickCount % 3 == 0 {
-                self.refreshLight()
-            }
+                self.sampleTick += 1
+                if self.sampleTick % 5 == 0, let tr = self.recordingTracker { self.pollQueue.async { tr.sample() } }
+            } else { self.sampleTick = 0 }
+            if self.isNativeSystemAudioRecording { self.syncNativeTick(); return }
+            if self.recorder.isRecording || self.recorder.isStopping || self.pollTick % 3 == 0 { self.refreshLight() }
         }
     }
 
-    private func syncNativeRecordingTick() {
+    deinit { pollTimer?.invalidate(); recordingBorder.hide(); systemAudioRecorder.forceAbort(); cf_shutdown() }
+
+    private func rustCall(_ fn: () -> UnsafeMutablePointer<CChar>?) -> String? {
+        guard let p = fn() else { return nil }
+        defer { cf_string_free(p) }
+        return String(cString: p)
+    }
+
+    private func decode<T: Decodable>(_ raw: String?, _ type: T.Type) -> T? {
+        raw?.data(using: .utf8).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
+    private func syncNativeTick() {
         guard systemAudioRecorder.isRecording else { return }
-        let next = RecorderSnapshot(
-            phase: "recording",
-            mode: systemAudioRecorder.currentMode,
-            output_path: recorder.output_path,
-            pid: nil,
-            elapsed_secs: systemAudioRecorder.elapsedSecs,
-            started_epoch: recorder.started_epoch,
-            with_mic: systemAudioRecorder.currentWithMic,
-            show_clicks: false,
-            region: systemAudioRecorder.currentRegion,
-            last_error: nil,
-            last_finished_path: recorder.last_finished_path,
-            external_capture_count: recorder.external_capture_count
-        )
-        if recorder != next {
-            recorder = next
-            onStatusBarNeedUpdate?()
-        }
-    }
-
-    private func callRustString(_ fn: () -> UnsafeMutablePointer<CChar>?) -> String? {
-        guard let ptr = fn() else { return nil }
-        defer { cf_string_free(ptr) }
-        return String(cString: ptr)
+        let next = RecorderSnapshot(phase: "recording", mode: systemAudioRecorder.currentMode, output_path: recorder.output_path, pid: nil, elapsed_secs: systemAudioRecorder.elapsedSecs, started_epoch: recorder.started_epoch, with_mic: systemAudioRecorder.currentWithMic, show_clicks: false, region: systemAudioRecorder.currentRegion, last_error: nil, last_finished_path: recorder.last_finished_path, external_capture_count: recorder.external_capture_count)
+        if recorder != next { recorder = next; onStatusBarNeedUpdate?() }
     }
 
     func refreshAll() {
         pollQueue.async { [weak self] in
             guard let self else { return }
-            let raw = self.callRustString { cf_get_snapshot() }
-            let devices = SystemHardware.listOutputDevices()
-            let defaultOut = SystemHardware.defaultOutputDeviceID()
-            let vol = SystemHardware.getOutputVolume()
-            let outMuted = SystemHardware.isOutputMuted()
-            let inMuted = SystemHardware.isInputMuted()
-            let bright = SystemHardware.getMainDisplayBrightness()
-            let bt = SystemHardware.getBluetoothState()
-            let perm = SystemHardware.hasScreenCapturePermission()
-
+            let snap = self.decode(self.rustCall { cf_get_snapshot() }, CoreSnapshot.self)
+            let devs = SystemHardware.listOutputDevices(), defOut = SystemHardware.defaultOutputDeviceID()
+            let vol = SystemHardware.getOutputVolume(), om = SystemHardware.isOutputMuted(), im = SystemHardware.isInputMuted()
+            let br = SystemHardware.getMainDisplayBrightness(), bt = SystemHardware.getBluetoothState(), perm = SystemHardware.hasScreenCapturePermission()
             DispatchQueue.main.async {
-                if let raw, let data = raw.data(using: .utf8),
-                   let snap = try? JSONDecoder().decode(CoreSnapshot.self, from: data), snap.ok {
-                    self.applyRecorderAndStore(
-                        recorder: snap.recorder,
-                        keepAwake: snap.keep_awake,
-                        config: snap.config,
-                        history: snap.history
-                    )
-                    self.wifi = snap.wifi
-                    self.darkMode = snap.dark_mode
+                if let snap, snap.ok {
+                    self.applyCommon(snap.recorder, snap.keep_awake, snap.config, snap.history)
+                    self.wifi = snap.wifi; self.darkMode = snap.dark_mode
                 }
-                self.hasScreenPermission = perm
-                self.launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
-                self.outputDevices = devices
-                self.selectedOutputDeviceID = defaultOut
-                self.outputVolume = vol
-                self.outputMuted = outMuted
-                self.inputMuted = inMuted
-                self.brightness = bright
-                self.bluetooth = bt
+                self.hasScreenPermission = perm; self.launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
+                self.outputDevices = devs; self.selectedOutputDeviceID = defOut; self.outputVolume = vol
+                self.outputMuted = om; self.inputMuted = im; self.brightness = br; self.bluetooth = bt
                 self.onStatusBarNeedUpdate?()
             }
         }
     }
 
-    /// 零外部子进程极轻同步：只刷新 Rust 内存录屏状态与秒表，空闲 CPU 趋近于 0
     private func refreshLight() {
         pollQueue.async { [weak self] in
-            guard let self else { return }
-            guard let raw = self.callRustString({ cf_get_light_snapshot() }),
-                  let data = raw.data(using: .utf8),
-                  let snap = try? JSONDecoder().decode(LightSnapshot.self, from: data), snap.ok else {
-                return
-            }
+            guard let self, let snap = self.decode(self.rustCall { cf_get_light_snapshot() }, LightSnapshot.self), snap.ok else { return }
             let perm = SystemHardware.hasScreenCapturePermission()
             DispatchQueue.main.async {
                 let prev = self.recorder
-                let extCount = prev.external_capture_count
-                let merged = RecorderSnapshot(
-                    phase: snap.recorder.phase,
-                    mode: snap.recorder.mode,
-                    output_path: snap.recorder.output_path,
-                    pid: snap.recorder.pid,
-                    elapsed_secs: snap.recorder.elapsed_secs,
-                    started_epoch: snap.recorder.started_epoch,
-                    with_mic: snap.recorder.with_mic,
-                    show_clicks: snap.recorder.show_clicks,
-                    region: snap.recorder.region,
-                    last_error: snap.recorder.last_error,
-                    last_finished_path: snap.recorder.last_finished_path,
-                    external_capture_count: extCount
-                )
-                self.applyRecorderAndStore(
-                    recorder: merged,
-                    keepAwake: snap.keep_awake,
-                    config: snap.config,
-                    history: snap.history
-                )
+                let merged = RecorderSnapshot(phase: snap.recorder.phase, mode: snap.recorder.mode, output_path: snap.recorder.output_path, pid: snap.recorder.pid, elapsed_secs: snap.recorder.elapsed_secs, started_epoch: snap.recorder.started_epoch, with_mic: snap.recorder.with_mic, show_clicks: snap.recorder.show_clicks, region: snap.recorder.region, last_error: snap.recorder.last_error, last_finished_path: snap.recorder.last_finished_path, external_capture_count: prev.external_capture_count)
+                self.applyCommon(merged, snap.keep_awake, snap.config, snap.history)
                 self.hasScreenPermission = perm
-                if prev != merged {
-                    self.onStatusBarNeedUpdate?()
+                if prev != merged { self.onStatusBarNeedUpdate?() }
+            }
+        }
+    }
+
+    private func applyCommon(_ rec: RecorderSnapshot, _ keep: Bool, _ cfg: ConfigSnapshot, _ hist: [HistoryItem]) {
+        if keepAwake != keep { keepAwake = keep }
+        if config != cfg { config = cfg }
+        if history != hist { history = hist }
+        guard !isNativeSystemAudioRecording else { return }
+        let wasRec = recorder.isRecording
+        if recorder != rec { recorder = rec }
+        if rec.isRecording, let region = rec.region { if !wasRec { recordingBorder.show(rect: region) } } else { recordingBorder.hide() }
+    }
+
+    func showToast(_ text: String, kind: ToastKind = .info, duration: TimeInterval = 3.0, hud: Bool = false) {
+        toastWork?.cancel(); toast = ToastMessage(text: text, kind: kind)
+        if hud { onGlobalFeedback?(text, kind) }
+        let w = DispatchWorkItem { [weak self] in self?.toast = nil }
+        toastWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: w)
+    }
+
+    private func flashBadge(_ text: String) {
+        badgeWork?.cancel(); transientStatusBarText = text; onStatusBarNeedUpdate?()
+        let w = DispatchWorkItem { [weak self] in self?.transientStatusBarText = nil; self?.onStatusBarNeedUpdate?() }
+        badgeWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: w)
+    }
+
+    private func ensurePerm(_ action: String) -> Bool {
+        let ok = SystemHardware.hasScreenCapturePermission(); hasScreenPermission = ok
+        if !ok {
+            _ = SystemHardware.requestScreenCapturePermission()
+            showToast("「\(action)」需要重勾录屏权限：请去系统设置里删掉旧 ControlForge 后重开", kind: .warning, duration: 5, hud: true)
+            onPermissionBlocked?()
+        }
+        return ok
+    }
+
+    // MARK: - 极速截屏、识字、口播批注
+
+    func takeScreenshot(mode: Int32, dismissPanel: @escaping () -> Void) {
+        guard !isScreenshotRunning else { onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning); return }
+        guard ensurePerm("极速截屏") else { return }
+        dismissPanel(); isScreenshotRunning = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self else { return }
+            let ctx0 = CaptureContextCollector.captureCurrentContext()
+            self.shotQueue.async {
+                let res = self.decode(self.rustCall { cf_take_screenshot(mode) }, GenericActionResponse.self)
+                let ctx1 = CaptureContextCollector.captureCurrentContext()
+                let ctx = (ctx1.appName != nil || ctx1.windowTitle != nil) ? ctx1 : ctx0
+                DispatchQueue.main.async {
+                    self.isScreenshotRunning = false; defer { self.refreshAll() }
+                    guard let res else { self.showToast("截屏响应解析失败", kind: .error, hud: true); return }
+                    if !res.ok { self.showToast(res.message, kind: .error, duration: 4.5, hud: true); return }
+                    guard res.cancelled != true, let path = res.path else { return }
+                    let copied = res.auto_copy == true && SystemHardware.copyImageFileToPasteboard(path: path)
+                    self.flashBadge(copied ? "✓ 已复制" : "✓ 已保存")
+                    self.onQuickCaptureBar?(path)
+                    if self.config.auto_analyze_capture {
+                        self.scheduleAnalysis(path: path, kind: "screenshot", mode: res.mode ?? "region", date: Date(), ctx: ctx, note: nil)
+                    }
                 }
             }
         }
     }
 
-    private func applyRecorderAndStore(
-        recorder newRec: RecorderSnapshot,
-        keepAwake newKeepAwake: Bool,
-        config newConfig: ConfigSnapshot,
-        history newHistory: [HistoryItem]
-    ) {
-        if keepAwake != newKeepAwake { keepAwake = newKeepAwake }
-        if config != newConfig { config = newConfig }
-        if history != newHistory { history = newHistory }
-
-        // 若正在使用原生 ScreenCaptureKit 系统内录引擎，不让 Rust 空闲状态覆盖录制态
-        if isNativeSystemAudioRecording {
-            return
-        }
-
-        let wasRecording = recorder.isRecording
-        if recorder != newRec { recorder = newRec }
-
-        if newRec.isRecording, let region = newRec.region {
-            if !wasRecording {
-                recordingBorder.show(rect: region)
-            }
-        } else {
-            recordingBorder.hide()
-        }
-    }
-
-    func showToast(_ text: String, kind: ToastKind = .info, duration: TimeInterval = 3.2, showFloatingHUD: Bool = false) {
-        toastClearWork?.cancel()
-        toast = ToastMessage(text: text, kind: kind)
-        if showFloatingHUD {
-            onGlobalFeedback?(text, kind)
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.toast = nil
-        }
-        toastClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
-    }
-
-    private func flashStatusBarBadge(_ text: String, duration: TimeInterval = 2.0) {
-        statusBadgeClearWork?.cancel()
-        transientStatusBarText = text
-        onStatusBarNeedUpdate?()
-        let work = DispatchWorkItem { [weak self] in
-            self?.transientStatusBarText = nil
-            self?.onStatusBarNeedUpdate?()
-        }
-        statusBadgeClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
-    }
-
-    /// 每次截屏/录屏前先做真实权限自检，彻底消灭静默失败无提示的问题
-    private func ensureScreenCapturePermission(actionName: String) -> Bool {
-        let allowed = SystemHardware.hasScreenCapturePermission()
-        hasScreenPermission = allowed
-        if !allowed {
-            DebugLogger.log("动作「\(actionName)」被阻断：系统录屏权限未生效")
-            _ = SystemHardware.requestScreenCapturePermission()
-            showToast(
-                "「\(actionName)」需要重勾录屏权限：请去系统设置里删掉旧 ControlForge 后重开",
-                kind: .warning,
-                duration: 5.0,
-                showFloatingHUD: true
-            )
-            onPermissionBlocked?()
-            return false
-        }
-        return true
-    }
-
-    // MARK: - 极速无动画截屏
-
-    func takeScreenshot(mode: Int32, dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求截屏 mode=\(mode), isScreenshotRunning=\(isScreenshotRunning)")
-        guard !isScreenshotRunning else {
-            onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning)
-            return
-        }
-        guard ensureScreenCapturePermission(actionName: "极速截屏") else {
-            return
-        }
-
-        dismissPanel()
-        isScreenshotRunning = true
-
+    func takeOCRScreenshot(dismissPanel: @escaping () -> Void) {
+        guard !isScreenshotRunning, ensurePerm("框选秒识字") else { return }
+        dismissPanel(); isScreenshotRunning = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self else { return }
-            let ctxBefore = CaptureContextCollector.captureCurrentContext()
-            self.screenshotQueue.async {
-                let raw = self.callRustString { cf_take_screenshot(mode) }
-                let ctxAfter = CaptureContextCollector.captureCurrentContext()
-                let chosenCtx = (ctxAfter.appName != nil || ctxAfter.windowTitle != nil) ? ctxAfter : ctxBefore
-                DebugLogger.log("截屏返回: \(raw ?? "nil")")
+            self.shotQueue.async {
+                let res = self.decode(self.rustCall { cf_take_temp_region_screenshot() }, GenericActionResponse.self)
                 DispatchQueue.main.async {
                     self.isScreenshotRunning = false
-                    defer { self.refreshAll() }
-                    guard let raw, let data = raw.data(using: .utf8),
-                          let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
-                        self.showToast("截屏响应解析失败", kind: .error, showFloatingHUD: true)
-                        return
-                    }
-                    if !res.ok {
-                        self.showToast(res.message, kind: .error, duration: 4.5, showFloatingHUD: true)
-                        return
-                    }
-                    if res.cancelled == true {
-                        return
-                    }
-                    if let path = res.path {
-                        if res.auto_copy == true {
-                            let copied = SystemHardware.copyImageFileToPasteboard(path: path)
-                            if copied {
-                                self.flashStatusBarBadge("✓ 已复制")
-                                self.showToast("截屏已保存并复制到剪贴板 ✓", kind: .success, showFloatingHUD: true)
-                            } else {
-                                self.flashStatusBarBadge("✓ 已保存")
-                                self.showToast("截屏已保存至目标文件夹 ✓", kind: .success, showFloatingHUD: true)
-                            }
-                        } else {
-                            self.flashStatusBarBadge("✓ 已保存")
-                            self.showToast("截屏已保存至目标文件夹 ✓", kind: .success, showFloatingHUD: true)
-                        }
-                        if self.config.auto_analyze_capture {
-                            self.scheduleCaptureAnalysis(
-                                path: path,
-                                kind: "screenshot",
-                                mode: res.mode ?? "region",
-                                capturedDate: Date(),
-                                context: chosenCtx,
-                                spokenNote: nil
-                            )
-                        }
+                    guard let res, res.ok, res.cancelled != true, let temp = res.path else { return }
+                    self.ocrExistingImage(path: temp, deleteAfter: true)
+                }
+            }
+        }
+    }
+
+    func ocrExistingImage(path: String, deleteAfter: Bool = false) {
+        OfflineOCR.recognizeText(fromImageAt: path) { [weak self] result in
+            if deleteAfter { try? FileManager.default.removeItem(atPath: path) }
+            guard let self else { return }
+            switch result {
+            case .success(let text) where !text.isEmpty:
+                SystemHardware.copyTextToPasteboard(text)
+                let count = text.replacingOccurrences(of: "\n", with: "").count
+                self.flashBadge("✓ 已识字")
+                self.showToast("已离线提取 \(count) 字并复制：\(text.replacingOccurrences(of: "\n", with: " ").prefix(18))…", kind: .success, duration: 3.4, hud: true)
+            case .success: self.showToast("选区内未识别到可提取文字", kind: .warning, hud: true)
+            case .failure(let err): self.showToast("离线识字失败：\(err.localizedDescription)", kind: .error, hud: true)
+            }
+        }
+    }
+
+    func takeVoiceAnnotatedScreenshot(dismissPanel: @escaping () -> Void) {
+        guard !isScreenshotRunning, ensurePerm("口播批注截屏") else { return }
+        dismissPanel(); isScreenshotRunning = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self else { return }
+            let ctx0 = CaptureContextCollector.captureCurrentContext()
+            self.shotQueue.async {
+                let res = self.decode(self.rustCall { cf_take_temp_region_screenshot() }, GenericActionResponse.self)
+                let ctx1 = CaptureContextCollector.captureCurrentContext()
+                let ctx = (ctx1.appName != nil || ctx1.windowTitle != nil) ? ctx1 : ctx0
+                DispatchQueue.main.async {
+                    self.isScreenshotRunning = false
+                    guard let res, res.ok, res.cancelled != true, let temp = res.path else { return }
+                    self.openVoiceAnnotator(imagePath: temp, deleteAfter: true, ctx: ctx)
+                }
+            }
+        }
+    }
+
+    func annotateExistingImage(path: String, dismissPanel: @escaping () -> Void) {
+        guard FileManager.default.fileExists(atPath: path) else { showToast("原截图文件已不存在", kind: .error, hud: true); return }
+        dismissPanel(); openVoiceAnnotator(imagePath: path, deleteAfter: false, ctx: nil)
+    }
+
+    private func openVoiceAnnotator(imagePath: String, deleteAfter: Bool, ctx: CaptureContext?) {
+        let dir = config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : config.screenshot_dir
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.voiceAnnotator == nil { self.voiceAnnotator = VoiceAnnotatorController() }
+            self.voiceAnnotator?.open(imagePath: imagePath, saveDirectory: dir, deleteSourceAfterClose: deleteAfter) { [weak self] saved, note, pin, basket in
+                guard let self else { return }
+                if pin { self.pinImage(path: saved) }
+                if basket { self.addBasketItem(path: saved, kind: "annotated", note: note, durationSecs: nil) }
+                self.flashBadge("✓ 口播成图")
+                self.showToast(basket ? "批注图已保存复制并加入素材篮 ✓" : (pin ? "批注图已保存复制并钉屏 ✓" : "批注图已保存并复制 ✓"), kind: .success, duration: 3.2, hud: true)
+                self.registerExternal(kind: "screenshot", mode: "voice_annotated", path: saved) { [weak self] in
+                    if self?.config.auto_analyze_capture == true {
+                        self?.scheduleAnalysis(path: saved, kind: "screenshot", mode: "voice_annotated", date: Date(), ctx: ctx, note: note)
                     }
                 }
             }
@@ -601,152 +322,65 @@ final class ControlCenterStore: ObservableObject {
     // MARK: - 防卡死录屏控制
 
     func startFullscreenRecording(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求全屏录屏 isRecordingTransition=\(isRecordingTransition), sysAudio=\(config.record_system_audio)")
-        guard !isRecordingTransition else { return }
-        guard ensureScreenCapturePermission(actionName: "全屏录屏") else {
-            return
-        }
-
-        let withMic = config.record_microphone
-        let withSystemAudio = config.record_system_audio
-        let showClicks = config.show_clicks_in_recording
-        dismissPanel()
-        isRecordingTransition = true
-
-        if withSystemAudio {
-            startNativeSystemAudioRecording(mode: "fullscreen_sysaudio", region: nil, withMic: withMic)
-            return
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self else { return }
-            let tracker = RecordingContextTracker(region: nil)
-            self.recordingContextTracker = tracker
-            self.recordingSampleTick = 0
-            self.pollQueue.async { tracker.sample() }
-            self.recordQueue.async {
-                let raw = self.callRustString { cf_start_recording_fullscreen(withMic, showClicks) }
-                DebugLogger.log("全屏录屏返回: \(raw ?? "nil")")
-                DispatchQueue.main.async {
-                    self.isRecordingTransition = false
-                    if let raw, let data = raw.data(using: .utf8),
-                       let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data), !res.ok {
-                        self.recordingContextTracker = nil
-                    }
-                    self.handleGenericResponse(raw, successKind: .success, showFloatingHUD: true)
-                    self.refreshAll()
-                }
-            }
-        }
+        guard !isRecordingTransition, ensurePerm("全屏录屏") else { return }
+        let (mic, sys, clicks) = (config.record_microphone, config.record_system_audio, config.show_clicks_in_recording)
+        dismissPanel(); isRecordingTransition = true
+        if sys { startNativeSysAudio(mode: "fullscreen_sysaudio", region: nil, withMic: mic); return }
+        beginTrackedRustRecord(region: nil) { self.rustCall { cf_start_recording_fullscreen(mic, clicks) } }
     }
 
     func startRegionRecording(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求选区录屏 isRecordingTransition=\(isRecordingTransition), sysAudio=\(config.record_system_audio)")
-        guard !isRecordingTransition else { return }
-        guard ensureScreenCapturePermission(actionName: "选区录屏") else {
-            return
-        }
-
-        let withMic = config.record_microphone
-        let withSystemAudio = config.record_system_audio
-        let showClicks = config.show_clicks_in_recording
+        guard !isRecordingTransition, ensurePerm("选区录屏") else { return }
+        let (mic, sys, clicks) = (config.record_microphone, config.record_system_audio, config.show_clicks_in_recording)
         dismissPanel()
-
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self else { return }
-            self.regionSelector.beginSelection { [weak self] selected in
-                guard let self, let rect = selected else {
-                    DebugLogger.log("选区录屏已取消")
-                    return
-                }
+            self?.regionSelector.beginSelection { [weak self] rect in
+                guard let self, let rect else { return }
                 self.isRecordingTransition = true
-                let cgRect = CGRect(x: Int(rect.x), y: Int(rect.y), width: Int(rect.width), height: Int(rect.height))
-                let tracker = RecordingContextTracker(region: cgRect)
-                self.recordingContextTracker = tracker
-                self.recordingSampleTick = 0
-                self.pollQueue.async { tracker.sample() }
-                if withSystemAudio {
-                    self.startNativeSystemAudioRecording(mode: "region_sysaudio", region: rect, withMic: withMic)
-                    return
-                }
-                self.recordQueue.async {
-                    let raw = self.callRustString {
-                        cf_start_recording_region(rect.x, rect.y, rect.width, rect.height, withMic, showClicks)
-                    }
-                    DebugLogger.log("选区录屏返回: \(raw ?? "nil")")
-                    DispatchQueue.main.async {
-                        self.isRecordingTransition = false
-                        if let raw, let data = raw.data(using: .utf8),
-                           let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data), !res.ok {
-                            self.recordingContextTracker = nil
-                        }
-                        self.handleGenericResponse(raw, successKind: .success, showFloatingHUD: true)
-                        self.refreshAll()
-                    }
+                if sys { self.startNativeSysAudio(mode: "region_sysaudio", region: rect, withMic: mic); return }
+                self.beginTrackedRustRecord(region: rect) { self.rustCall { cf_start_recording_region(rect.x, rect.y, rect.width, rect.height, mic, clicks) } }
+            }
+        }
+    }
+
+    private func beginTrackedRustRecord(region: ScreenCaptureRect?, startFn: @escaping () -> String?) {
+        let tr = RecordingContextTracker(region: region.map { CGRect(x: Int($0.x), y: Int($0.y), width: Int($0.width), height: Int($0.height)) })
+        recordingTracker = tr; sampleTick = 0; pollQueue.async { tr.sample() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.recQueue.async {
+                let raw = startFn()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isRecordingTransition = false
+                    if let res = self.decode(raw, GenericActionResponse.self), !res.ok { self.recordingTracker = nil }
+                    self.handleGeneric(raw, okKind: .success, hud: true); self.refreshAll()
                 }
             }
         }
     }
 
-    private func startNativeSystemAudioRecording(mode: String, region: ScreenCaptureRect?, withMic: Bool) {
-        let dir = config.recording_dir.isEmpty
-            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path
-            : config.recording_dir
-
-        if recordingContextTracker == nil {
-            let cgRect = region.map { CGRect(x: Int($0.x), y: Int($0.y), width: Int($0.width), height: Int($0.height)) }
-            let tracker = RecordingContextTracker(region: cgRect)
-            recordingContextTracker = tracker
-            recordingSampleTick = 0
-            pollQueue.async { tracker.sample() }
-        }
-
+    private func startNativeSysAudio(mode: String, region: ScreenCaptureRect?, withMic: Bool) {
+        let dir = config.recording_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path : config.recording_dir
+        let preset = RecordingQualityPreset.from(config.recording_preset)
+        let tr = RecordingContextTracker(region: region.map { CGRect(x: Int($0.x), y: Int($0.y), width: Int($0.width), height: Int($0.height)) })
+        recordingTracker = tr; sampleTick = 0; pollQueue.async { tr.sample() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
             Task {
                 do {
-                    let path = try await self.systemAudioRecorder.start(
-                        mode: mode,
-                        region: region,
-                        outputDir: dir,
-                        withMic: withMic
-                    )
+                    let path = try await self.systemAudioRecorder.start(mode: mode, region: region, outputDir: dir, withMic: withMic, preset: preset)
                     await MainActor.run {
-                        self.isRecordingTransition = false
-                        self.isNativeSystemAudioRecording = true
-                        if let region {
-                            self.recordingBorder.show(rect: region)
-                        }
-                        self.recorder = RecorderSnapshot(
-                            phase: "recording",
-                            mode: mode,
-                            output_path: path,
-                            pid: nil,
-                            elapsed_secs: 0,
-                            started_epoch: UInt64(Date().timeIntervalSince1970),
-                            with_mic: withMic,
-                            show_clicks: false,
-                            region: region,
-                            last_error: nil,
-                            last_finished_path: self.recorder.last_finished_path,
-                            external_capture_count: self.recorder.external_capture_count
-                        )
-                        self.showToast(
-                            withMic ? "已开始内录（含电脑系统声 + 麦克风）" : "已开始内录（含电脑系统声音）",
-                            kind: .success,
-                            duration: 2.6,
-                            showFloatingHUD: true
-                        )
+                        self.isRecordingTransition = false; self.isNativeSystemAudioRecording = true
+                        if let region { self.recordingBorder.show(rect: region) }
+                        self.recorder = RecorderSnapshot(phase: "recording", mode: mode, output_path: path, pid: nil, elapsed_secs: 0, started_epoch: UInt64(Date().timeIntervalSince1970), with_mic: withMic, show_clicks: false, region: region, last_error: nil, last_finished_path: self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+                        self.showToast("已开始内录（\(preset.label)\(withMic ? " + 麦克风" : "")）", kind: .success, duration: 2.6, hud: true)
                         self.onStatusBarNeedUpdate?()
                     }
                 } catch {
                     await MainActor.run {
-                        self.isRecordingTransition = false
-                        self.isNativeSystemAudioRecording = false
-                        self.recordingContextTracker = nil
-                        self.recordingBorder.hide()
-                        self.showToast("启动系统内录失败：\(error.localizedDescription)", kind: .error, duration: 4.5, showFloatingHUD: true)
-                        DebugLogger.log("系统内录失败: \(error.localizedDescription)")
+                        self.isRecordingTransition = false; self.isNativeSystemAudioRecording = false
+                        self.recordingTracker = nil; self.recordingBorder.hide()
+                        self.showToast("启动系统内录失败：\(error.localizedDescription)", kind: .error, duration: 4.5, hud: true)
                     }
                 }
             }
@@ -754,109 +388,45 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func stopRecording() {
-        DebugLogger.log("请求停止录屏 native=\(isNativeSystemAudioRecording)")
         guard !isRecordingTransition else { return }
-        isRecordingTransition = true
-        recordingBorder.hide()
-
-        let finalContext = recordingContextTracker?.finish()
-        recordingContextTracker = nil
-        recordingSampleTick = 0
-        let recModeSnapshot = recorder.mode
+        isRecordingTransition = true; recordingBorder.hide()
+        let finalCtx = recordingTracker?.finish(); recordingTracker = nil; sampleTick = 0
+        let modeSnap = recorder.mode
 
         if isNativeSystemAudioRecording {
-            recorder = RecorderSnapshot(
-                phase: "stopping",
-                mode: recorder.mode,
-                output_path: recorder.output_path,
-                pid: nil,
-                elapsed_secs: recorder.elapsed_secs,
-                started_epoch: recorder.started_epoch,
-                with_mic: recorder.with_mic,
-                show_clicks: false,
-                region: nil,
-                last_error: nil,
-                last_finished_path: recorder.last_finished_path,
-                external_capture_count: recorder.external_capture_count
-            )
+            recorder = RecorderSnapshot(phase: "stopping", mode: recorder.mode, output_path: recorder.output_path, pid: nil, elapsed_secs: recorder.elapsed_secs, started_epoch: recorder.started_epoch, with_mic: recorder.with_mic, show_clicks: false, region: nil, last_error: nil, last_finished_path: recorder.last_finished_path, external_capture_count: recorder.external_capture_count)
             onStatusBarNeedUpdate?()
             Task {
-                let outcome = await self.systemAudioRecorder.stop()
+                let out = await self.systemAudioRecorder.stop()
                 await MainActor.run {
-                    self.isNativeSystemAudioRecording = false
-                    self.isRecordingTransition = false
-                    self.recorder = RecorderSnapshot(
-                        phase: "idle",
-                        mode: "",
-                        output_path: nil,
-                        pid: nil,
-                        elapsed_secs: 0,
-                        started_epoch: nil,
-                        with_mic: false,
-                        show_clicks: false,
-                        region: nil,
-                        last_error: outcome.path == nil ? "内录已停止，但未生成有效视频文件" : nil,
-                        last_finished_path: outcome.path ?? self.recorder.last_finished_path,
-                        external_capture_count: self.recorder.external_capture_count
-                    )
-                    if let path = outcome.path {
-                        self.flashStatusBarBadge("✓ 已存盘")
-                        self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, showFloatingHUD: true)
-                        self.registerExternalCapture(
-                            kind: "recording",
-                            mode: outcome.mode,
-                            path: path,
-                            durationSecs: Int64(outcome.durationSecs)
-                        ) { [weak self] in
-                            guard let self, self.config.auto_analyze_capture else { return }
-                            self.scheduleCaptureAnalysis(
-                                path: path,
-                                kind: "recording",
-                                mode: outcome.mode,
-                                capturedDate: Date(),
-                                context: finalContext,
-                                spokenNote: nil
-                            )
+                    self.isNativeSystemAudioRecording = false; self.isRecordingTransition = false
+                    self.recorder = RecorderSnapshot(phase: "idle", mode: "", output_path: nil, pid: nil, elapsed_secs: 0, started_epoch: nil, with_mic: false, show_clicks: false, region: nil, last_error: out.path == nil ? "内录已停止，但未生成有效文件" : nil, last_finished_path: out.path ?? self.recorder.last_finished_path, external_capture_count: self.recorder.external_capture_count)
+                    if let p = out.path {
+                        self.flashBadge("✓ 已存盘")
+                        self.showToast("内录视频已停止并保存 ✓", kind: .success, duration: 3.4, hud: true)
+                        self.registerExternal(kind: "recording", mode: out.mode, path: p, durationSecs: Int64(out.durationSecs)) { [weak self] in
+                            if self?.config.auto_analyze_capture == true { self?.scheduleAnalysis(path: p, kind: "recording", mode: out.mode, date: Date(), ctx: finalCtx, note: nil) }
                         }
-                    } else {
-                        self.showToast("内录已停止（录制时间过短，未生成文件）", kind: .warning, duration: 3.6, showFloatingHUD: true)
-                        self.refreshAll()
-                    }
+                    } else { self.showToast("内录时间过短，未生成文件", kind: .warning, hud: true); self.refreshAll() }
                     self.onStatusBarNeedUpdate?()
                 }
             }
             return
         }
 
-        recordQueue.async { [weak self] in
+        recQueue.async { [weak self] in
             guard let self else { return }
-            let raw = self.callRustString { cf_stop_recording() }
-            DebugLogger.log("停止录屏返回: \(raw ?? "nil")")
+            let raw = self.rustCall { cf_stop_recording() }
             DispatchQueue.main.async {
                 self.isRecordingTransition = false
-                if let raw, let data = raw.data(using: .utf8),
-                   let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) {
+                if let res = self.decode(raw, GenericActionResponse.self) {
                     if res.ok {
-                        self.flashStatusBarBadge("✓ 已存盘")
-                        self.showToast(
-                            res.message,
-                            kind: res.forced_kill == true ? .warning : .success,
-                            duration: 3.6,
-                            showFloatingHUD: true
-                        )
-                        if let path = res.path, self.config.auto_analyze_capture {
-                            self.scheduleCaptureAnalysis(
-                                path: path,
-                                kind: "recording",
-                                mode: recModeSnapshot.isEmpty ? "fullscreen" : recModeSnapshot,
-                                capturedDate: Date(),
-                                context: finalContext,
-                                spokenNote: nil
-                            )
+                        self.flashBadge("✓ 已存盘")
+                        self.showToast(res.message, kind: res.forced_kill == true ? .warning : .success, duration: 3.6, hud: true)
+                        if let p = res.path, self.config.auto_analyze_capture {
+                            self.scheduleAnalysis(path: p, kind: "recording", mode: modeSnap.isEmpty ? "fullscreen" : modeSnap, date: Date(), ctx: finalCtx, note: nil)
                         }
-                    } else {
-                        self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
-                    }
+                    } else { self.showToast(res.message, kind: .error, duration: 4, hud: true) }
                 }
                 self.refreshAll()
             }
@@ -864,708 +434,250 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func emergencyResetRecording() {
-        DebugLogger.log("请求急救复位")
-        recordingBorder.hide()
-        recordingContextTracker = nil
-        recordingSampleTick = 0
-        if isNativeSystemAudioRecording {
-            systemAudioRecorder.forceAbort()
-            isNativeSystemAudioRecording = false
-        }
-        isScreenshotRunning = false
-        isRecordingTransition = true
-        recordQueue.async { [weak self] in
+        recordingBorder.hide(); recordingTracker = nil; sampleTick = 0
+        if isNativeSystemAudioRecording { systemAudioRecorder.forceAbort(); isNativeSystemAudioRecording = false }
+        isScreenshotRunning = false; isRecordingTransition = true
+        recQueue.async { [weak self] in
             guard let self else { return }
-            let raw = self.callRustString { cf_emergency_reset_recording() }
-            DebugLogger.log("急救复位返回: \(raw ?? "nil")")
+            let raw = self.rustCall { cf_emergency_reset_recording() }
             DispatchQueue.main.async {
-                self.isRecordingTransition = false
-                self.handleGenericResponse(raw, successKind: .warning, showFloatingHUD: true)
-                self.flashStatusBarBadge("✓ 已复位")
-                self.refreshAll()
+                self.isRecordingTransition = false; self.handleGeneric(raw, okKind: .warning, hud: true)
+                self.flashBadge("✓ 已复位"); self.refreshAll()
             }
         }
     }
 
-    // MARK: - 系统开关与硬件调节
+    // MARK: - 系统硬件与配置管理
 
-    func toggleKeepAwake() {
-        let target = !keepAwake
-        controlQueue.async { [weak self] in
-            guard let self else { return }
-            let raw = self.callRustString { cf_set_keep_awake(target) }
-            DispatchQueue.main.async {
-                self.handleGenericResponse(raw, successKind: .info, showFloatingHUD: false)
-                self.refreshAll()
-            }
-        }
-    }
-
-    func toggleWifi() {
-        let target = !wifi.powered_on
-        controlQueue.async { [weak self] in
-            guard let self else { return }
-            let raw = self.callRustString { cf_set_wifi_enabled(target) }
-            DispatchQueue.main.async {
-                self.handleGenericResponse(raw, successKind: .info, showFloatingHUD: false)
-                self.refreshAll()
-            }
-        }
-    }
-
-    func toggleDarkMode() {
-        let target = !darkMode
-        controlQueue.async { [weak self] in
-            guard let self else { return }
-            let raw = self.callRustString { cf_set_dark_mode(target) }
-            DispatchQueue.main.async {
-                self.handleGenericResponse(raw, successKind: .info, showFloatingHUD: false)
-                self.refreshAll()
-            }
-        }
-    }
-
+    func toggleKeepAwake() { let t = !keepAwake; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_keep_awake(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
+    func toggleWifi() { let t = !wifi.powered_on; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_wifi_enabled(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
+    func toggleDarkMode() { let t = !darkMode; ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_set_dark_mode(t) }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
     func toggleBluetooth() {
-        if !bluetooth.available {
-            SystemHardware.openBluetoothSettings()
-            return
-        }
-        let target = !bluetooth.poweredOn
-        _ = SystemHardware.setBluetoothPowered(target)
-        bluetooth = BluetoothHardwareState(available: true, poweredOn: target)
-        showToast(target ? "蓝牙已开启" : "蓝牙已关闭", kind: .info)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.bluetooth = SystemHardware.getBluetoothState()
-        }
+        guard bluetooth.available else { SystemHardware.openBluetoothSettings(); return }
+        let t = !bluetooth.poweredOn; _ = SystemHardware.setBluetoothPowered(t)
+        bluetooth = BluetoothHardwareState(available: true, poweredOn: t); showToast(t ? "蓝牙已开启" : "蓝牙已关闭")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.bluetooth = SystemHardware.getBluetoothState() }
     }
-
-    func selectOutputDevice(_ deviceID: AudioDeviceID) {
-        if SystemHardware.setDefaultOutputDevice(deviceID) {
-            selectedOutputDeviceID = deviceID
-            outputVolume = SystemHardware.getOutputVolume()
-            outputMuted = SystemHardware.isOutputMuted()
-            if let dev = outputDevices.first(where: { $0.id == deviceID }) {
-                showToast("已切换声音输出：\(dev.name)", kind: .info)
-            }
+    func selectOutputDevice(_ id: AudioDeviceID) {
+        if SystemHardware.setDefaultOutputDevice(id) {
+            selectedOutputDeviceID = id; outputVolume = SystemHardware.getOutputVolume(); outputMuted = SystemHardware.isOutputMuted()
+            if let d = outputDevices.first(where: { $0.id == id }) { showToast("已切换输出：\(d.name)") }
         }
     }
-
-    func setVolume(_ value: Float) {
-        outputVolume = value
-        SystemHardware.setOutputVolume(value)
-        if value > 0.01 && outputMuted {
-            outputMuted = false
-        }
-    }
-
-    func toggleOutputMute() {
-        let next = !outputMuted
-        outputMuted = next
-        SystemHardware.setOutputMuted(next)
-    }
-
+    func setVolume(_ v: Float) { outputVolume = v; SystemHardware.setOutputVolume(v); if v > 0.01 && outputMuted { outputMuted = false } }
+    func toggleOutputMute() { outputMuted.toggle(); SystemHardware.setOutputMuted(outputMuted) }
     func toggleInputMute() {
         let next = !inputMuted
-        if SystemHardware.setInputMuted(next) {
-            inputMuted = next
-            showToast(next ? "系统麦克风已静音" : "系统麦克风已取消静音", kind: .info)
-        } else {
-            showToast("当前输入设备不支持直接切换静音", kind: .warning)
+        if SystemHardware.setInputMuted(next) { inputMuted = next; showToast(next ? "系统麦克风已静音" : "系统麦克风已取消静音") }
+        else { showToast("当前输入设备不支持静音切换", kind: .warning) }
+    }
+    func setBrightness(_ v: Float) { brightness = v; _ = SystemHardware.setMainDisplayBrightness(v) }
+    func setLaunchAtLogin(_ on: Bool) {
+        switch SystemHardware.setLaunchAtLogin(on) {
+        case .success(let active): launchAtLogin = active; showToast(active ? "已开启开机自启" : "已关闭开机自启")
+        case .failure(let err): launchAtLogin = SystemHardware.isLaunchAtLoginEnabled(); showToast("开机自启失败：\(err.localizedDescription)", kind: .warning)
         }
     }
-
-    func setBrightness(_ value: Float) {
-        brightness = value
-        _ = SystemHardware.setMainDisplayBrightness(value)
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        switch SystemHardware.setLaunchAtLogin(enabled) {
-        case .success(let active):
-            launchAtLogin = active
-            showToast(active ? "已开启登录自动启动" : "已关闭登录自动启动", kind: .info)
-        case .failure(let err):
-            launchAtLogin = SystemHardware.isLaunchAtLoginEnabled()
-            showToast("设置开机自启失败：\(err.localizedDescription)", kind: .warning, duration: 4.0)
-        }
-    }
-
-    // MARK: - 配置与历史管理
 
     func updateConfig(_ mutate: (inout ConfigSnapshot) -> Void) {
-        var next = config
-        mutate(&next)
-        config = next
-        guard let data = try? JSONEncoder().encode(next),
-              let json = String(data: data, encoding: .utf8) else {
-            return
-        }
-        controlQueue.async { [weak self] in
+        var next = config; mutate(&next); config = next
+        guard let data = try? JSONEncoder().encode(next), let json = String(data: data, encoding: .utf8) else { return }
+        ctrlQueue.async { [weak self] in
             guard let self else { return }
-            let raw = json.withCString { ptr in
-                self.callRustString { cf_update_config(ptr) }
-            }
+            let raw = json.withCString { ptr in self.rustCall { cf_update_config(ptr) } }
             DispatchQueue.main.async {
-                if let raw, let d = raw.data(using: .utf8),
-                   let res = try? JSONDecoder().decode(GenericActionResponse.self, from: d), !res.ok {
-                    self.showToast(res.message, kind: .error)
-                }
+                if let res = self.decode(raw, GenericActionResponse.self), !res.ok { self.showToast(res.message, kind: .error) }
                 self.refreshAll()
             }
         }
     }
 
-    func clearHistory() {
-        controlQueue.async { [weak self] in
+    func clearHistory() { ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_clear_history() }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
+
+    func deleteHistoryItem(path: String, deleteFile: Bool) {
+        videoBasket.removeAll { $0.sourcePath == path }
+        ctrlQueue.async { [weak self] in
             guard let self else { return }
-            let raw = self.callRustString { cf_clear_history() }
-            DispatchQueue.main.async {
-                self.handleGenericResponse(raw, successKind: .info, showFloatingHUD: false)
-                self.refreshAll()
-            }
+            let raw = path.withCString { p in self.rustCall { cf_remove_history_item(p, deleteFile) } }
+            DispatchQueue.main.async { self.handleGeneric(raw, okKind: .info, hud: deleteFile); self.refreshAll() }
         }
     }
 
     func copyHistoryImage(_ item: HistoryItem) {
-        if SystemHardware.copyImageFileToPasteboard(path: item.path) {
-            flashStatusBarBadge("✓ 已复制")
-            showToast("已重新复制到剪贴板", kind: .success, showFloatingHUD: true)
-        } else {
-            showToast("文件不存在或无法读取图片", kind: .error, showFloatingHUD: true)
-        }
+        if SystemHardware.copyImageFileToPasteboard(path: item.path) { flashBadge("✓ 已复制"); showToast("已复制到剪贴板", kind: .success, hud: true) }
+        else { showToast("文件不存在或无法读取", kind: .error, hud: true) }
     }
 
-    // MARK: - v0.3.0 零后台代价扩展：离线秒识字 / 口播批注 / 悬浮贴图 / AI 视频素材篮
-
-    func takeOCRScreenshot(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求框选秒识字(OCR)")
-        guard !isScreenshotRunning else {
-            onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning)
-            return
-        }
-        guard ensureScreenCapturePermission(actionName: "框选秒识字") else {
-            return
-        }
-
-        dismissPanel()
-        isScreenshotRunning = true
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+    private func registerExternal(kind: String, mode: String, path: String, durationSecs: Int64 = -1, completion: (() -> Void)? = nil) {
+        ctrlQueue.async { [weak self] in
             guard let self else { return }
-            self.screenshotQueue.async {
-                let raw = self.callRustString { cf_take_temp_region_screenshot() }
-                DispatchQueue.main.async {
-                    self.isScreenshotRunning = false
-                    guard let raw, let data = raw.data(using: .utf8),
-                          let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
-                        self.showToast("选区识字捕获失败", kind: .error, showFloatingHUD: true)
-                        return
-                    }
-                    if !res.ok {
-                        self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
-                        return
-                    }
-                    if res.cancelled == true { return }
-                    guard let tempPath = res.path else { return }
-
-                    OfflineOCR.recognizeText(fromImageAt: tempPath) { [weak self] result in
-                        try? FileManager.default.removeItem(atPath: tempPath)
-                        guard let self else { return }
-                        switch result {
-                        case .success(let text):
-                            if text.isEmpty {
-                                self.showToast("选区内未识别到可提取文字", kind: .warning, showFloatingHUD: true)
-                            } else {
-                                let pb = NSPasteboard.general
-                                pb.clearContents()
-                                pb.setString(text, forType: .string)
-                                let count = text.replacingOccurrences(of: "\n", with: "").count
-                                let preview = text.replacingOccurrences(of: "\n", with: " ").prefix(18)
-                                self.flashStatusBarBadge("✓ 已识字")
-                                self.showToast("已离线提取 \(count) 字并复制：\(preview)…", kind: .success, duration: 3.4, showFloatingHUD: true)
-                                DebugLogger.log("OCR 成功提取 \(count) 字")
-                            }
-                        case .failure(let err):
-                            self.showToast("离线识字失败：\(err.localizedDescription)", kind: .error, showFloatingHUD: true)
-                        }
-                    }
-                }
-            }
+            _ = kind.withCString { k in mode.withCString { m in path.withCString { p in self.rustCall { cf_register_capture_record(k, m, p, durationSecs) } } } }
+            DispatchQueue.main.async { self.refreshAll(); completion?() }
         }
     }
 
-    func takeVoiceAnnotatedScreenshot(dismissPanel: @escaping () -> Void) {
-        DebugLogger.log("请求口播批注截屏")
-        guard !isScreenshotRunning else {
-            onGlobalFeedback?("上一次截屏正在等待框选，按 Esc 可取消", .warning)
-            return
-        }
-        guard ensureScreenCapturePermission(actionName: "口播批注截屏") else {
-            return
-        }
-
-        dismissPanel()
-        isScreenshotRunning = true
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-            guard let self else { return }
-            let ctxBefore = CaptureContextCollector.captureCurrentContext()
-            self.screenshotQueue.async {
-                let raw = self.callRustString { cf_take_temp_region_screenshot() }
-                let ctxAfter = CaptureContextCollector.captureCurrentContext()
-                let chosenCtx = (ctxAfter.appName != nil || ctxAfter.windowTitle != nil) ? ctxAfter : ctxBefore
-                DispatchQueue.main.async {
-                    self.isScreenshotRunning = false
-                    guard let raw, let data = raw.data(using: .utf8),
-                          let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
-                        self.showToast("口播截屏捕获失败", kind: .error, showFloatingHUD: true)
-                        return
-                    }
-                    if !res.ok {
-                        self.showToast(res.message, kind: .error, duration: 4.0, showFloatingHUD: true)
-                        return
-                    }
-                    if res.cancelled == true { return }
-                    guard let tempPath = res.path else { return }
-
-                    self.openVoiceAnnotator(imagePath: tempPath, deleteSourceAfterClose: true, initialContext: chosenCtx)
-                }
-            }
-        }
-    }
-
-    func annotateExistingImage(path: String, dismissPanel: @escaping () -> Void) {
-        guard FileManager.default.fileExists(atPath: path) else {
-            showToast("原截图文件已不存在", kind: .error, showFloatingHUD: true)
-            return
-        }
-        dismissPanel()
-        openVoiceAnnotator(imagePath: path, deleteSourceAfterClose: false, initialContext: nil)
-    }
-
-    private func openVoiceAnnotator(imagePath: String, deleteSourceAfterClose: Bool, initialContext: CaptureContext? = nil) {
-        let saveDir = config.screenshot_dir.isEmpty
-            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path
-            : config.screenshot_dir
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.voiceAnnotator == nil {
-                self.voiceAnnotator = VoiceAnnotatorController()
-            }
-            self.voiceAnnotator?.open(
-                imagePath: imagePath,
-                saveDirectory: saveDir,
-                deleteSourceAfterClose: deleteSourceAfterClose
-            ) { [weak self] savedPath, note, shouldPin, addToBasket in
-                guard let self else { return }
-                if shouldPin {
-                    self.pinImage(path: savedPath)
-                }
-                if addToBasket {
-                    self.addBasketItem(path: savedPath, kind: "annotated", note: note, durationSecs: nil)
-                }
-                self.flashStatusBarBadge("✓ 口播成图")
-                let tip = addToBasket
-                    ? "口播批注图已保存复制，并已加入 AI Agent 素材篮 ✓"
-                    : (shouldPin ? "口播批注图已保存、复制并钉在屏幕上 ✓" : "口播批注图已保存并复制到剪贴板 ✓")
-                self.showToast(tip, kind: .success, duration: 3.4, showFloatingHUD: true)
-                self.registerExternalCapture(kind: "screenshot", mode: "voice_annotated", path: savedPath) { [weak self] in
-                    guard let self, self.config.auto_analyze_capture else { return }
-                    self.scheduleCaptureAnalysis(
-                        path: savedPath,
-                        kind: "screenshot",
-                        mode: "voice_annotated",
-                        capturedDate: Date(),
-                        context: initialContext,
-                        spokenNote: note
-                    )
-                }
-            }
-        }
-    }
-
-    private func registerExternalCapture(
-        kind: String,
-        mode: String,
-        path: String,
-        durationSecs: Int64 = -1,
-        completion: (() -> Void)? = nil
-    ) {
-        controlQueue.async { [weak self] in
-            guard let self else { return }
-            _ = kind.withCString { kPtr in
-                mode.withCString { mPtr in
-                    path.withCString { pPtr in
-                        self.callRustString { cf_register_capture_record(kPtr, mPtr, pPtr, durationSecs) }
-                    }
-                }
-            }
-            DispatchQueue.main.async {
-                self.refreshAll()
-                completion?()
-            }
-        }
-    }
-
-    // MARK: - 纯离线智能分析命名与批量整理
+    // MARK: - 离线分析、批量整理、贴图与 AI 素材篮（导出由 Rust 核心统一完成）
 
     func reanalyzeHistoryItem(_ item: HistoryItem) {
-        guard FileManager.default.fileExists(atPath: item.path) else {
-            showToast("原文件已不存在，无法重新分析", kind: .error)
-            return
-        }
-        scheduleCaptureAnalysis(
-            path: item.path,
-            kind: item.kind,
-            mode: item.mode,
-            capturedDate: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)),
-            context: nil,
-            spokenNote: nil,
-            showResultToast: true
-        )
+        guard FileManager.default.fileExists(atPath: item.path) else { showToast("原文件已不存在", kind: .error); return }
+        scheduleAnalysis(path: item.path, kind: item.kind, mode: item.mode, date: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)), ctx: nil, note: nil, toastResult: true)
     }
 
     func openBatchOrganizer() {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if self.batchOrganizerController == nil {
-                self.batchOrganizerController = BatchOrganizerController()
-            }
-            let defaultDir = self.config.screenshot_dir.isEmpty
-                ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path
-                : self.config.screenshot_dir
-            let style = CaptureNamingStyle.from(self.config.naming_style)
-
-            self.batchOrganizerController?.show(
-                initialDirectory: defaultDir,
-                namingStyle: style,
-                onBatchApplied: { [weak self] pairs, metaMap in
-                    guard let self else { return }
-                    self.syncBatchChanges(pairs: pairs, metaMap: metaMap, isUndo: false)
-                },
-                onBatchUndone: { [weak self] restoredPairs in
-                    guard let self else { return }
-                    self.syncBatchChanges(pairs: restoredPairs, metaMap: [:], isUndo: true)
-                },
-                onClose: { [weak self] in
-                    self?.batchOrganizerController = nil
-                }
+            if self.batchOrganizer == nil { self.batchOrganizer = BatchOrganizerController() }
+            let dir = self.config.screenshot_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/ControlForge").path : self.config.screenshot_dir
+            self.batchOrganizer?.show(
+                initialDirectory: dir, namingStyle: CaptureNamingStyle.from(self.config.naming_style),
+                onBatchApplied: { [weak self] pairs, meta in self?.syncBatch(pairs, meta, undo: false) },
+                onBatchUndone: { [weak self] pairs in self?.syncBatch(pairs, [:], undo: true) },
+                onClose: { [weak self] in self?.batchOrganizer = nil }
             )
         }
     }
 
-    private func syncBatchChanges(pairs: [BatchRenamePair], metaMap: [String: CaptureAnalysisResult], isUndo: Bool) {
-        for pair in pairs {
-            let fromPath = isUndo ? pair.newPath : pair.oldPath
-            let toPath = isUndo ? pair.oldPath : pair.newPath
-            if let idx = videoBasket.firstIndex(where: { $0.sourcePath == fromPath }) {
-                videoBasket[idx].sourcePath = toPath
-                if let res = metaMap[pair.oldPath] {
-                    applyMetadata(res, toBasketIndex: idx)
-                }
+    private func syncBatch(_ pairs: [BatchRenamePair], _ meta: [String: CaptureAnalysisResult], undo: Bool) {
+        for p in pairs {
+            let (from, to) = undo ? (p.newPath, p.oldPath) : (p.oldPath, p.newPath)
+            if let i = videoBasket.firstIndex(where: { $0.sourcePath == from }) {
+                videoBasket[i].sourcePath = to
+                if let res = meta[p.oldPath] { applyMeta(res, at: i) }
             }
         }
-        analysisQueue.async { [weak self] in
-            guard let self else { return }
-            for pair in pairs {
-                let fromPath = isUndo ? pair.newPath : pair.oldPath
-                let toPath = isUndo ? pair.oldPath : pair.newPath
-                self.updateRustCaptureMetadata(oldPath: fromPath, newPath: toPath, result: metaMap[pair.oldPath])
+        analyzeQueue.async { [weak self] in
+            for p in pairs {
+                let (from, to) = undo ? (p.newPath, p.oldPath) : (p.oldPath, p.newPath)
+                self?.updateRustMeta(oldPath: from, newPath: to, res: meta[p.oldPath])
             }
-            DispatchQueue.main.async {
-                self.refreshAll()
-            }
+            DispatchQueue.main.async { self?.refreshAll() }
         }
     }
 
-    private func scheduleCaptureAnalysis(
-        path: String,
-        kind: String,
-        mode: String,
-        capturedDate: Date,
-        context: CaptureContext?,
-        spokenNote: String?,
-        showResultToast: Bool = false
-    ) {
+    private func scheduleAnalysis(path: String, kind: String, mode: String, date: Date, ctx: CaptureContext?, note: String?, toastResult: Bool = false) {
         guard !analyzingPaths.contains(path) else { return }
         analyzingPaths.insert(path)
-
-        let shouldRename = config.rename_analyzed_files
-        let namingStyle = CaptureNamingStyle.from(config.naming_style)
-
-        analysisQueue.async { [weak self] in
+        let (shouldRename, style) = (config.rename_analyzed_files, CaptureNamingStyle.from(config.naming_style))
+        analyzeQueue.async { [weak self] in
             guard let self else { return }
-            let sourceURL = URL(fileURLWithPath: path)
-            guard FileManager.default.fileExists(atPath: path) else {
-                DispatchQueue.main.async {
-                    self.analyzingPaths.remove(path)
-                }
-                return
-            }
-
-            let sourceKind = CaptureSourceKind.infer(fromFileURL: sourceURL, kindHint: kind, modeHint: mode)
-            let result = CaptureAnalyzer.analyzeFile(
-                at: sourceURL,
-                kindHint: kind,
-                modeHint: mode,
-                capturedDate: capturedDate,
-                context: context,
-                spokenNote: spokenNote
-            )
-
-            var finalURL = sourceURL
-            if shouldRename && result.shouldRename {
-                let targetName = CaptureNameFormatter.suggestedFileName(
-                    for: result,
-                    originalURL: sourceURL,
-                    style: namingStyle,
-                    sourceKind: sourceKind
-                )
-                if let movedURL = CaptureFileOperations.safeRenameFile(at: sourceURL, toFileName: targetName) {
-                    finalURL = movedURL
-                }
-            }
-
-            CaptureFileOperations.writeSpotlightComment(for: finalURL, result: result)
-            let newPathOpt = finalURL.path != path ? finalURL.path : nil
-            self.updateRustCaptureMetadata(oldPath: path, newPath: newPathOpt, result: result)
-            DebugLogger.log("离线分析完成: \(path) -> \(finalURL.lastPathComponent), 分类=\(result.category), 置信=\(String(format: "%.2f", result.confidence))")
-
+            let url = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: path) else { DispatchQueue.main.async { self.analyzingPaths.remove(path) }; return }
+            let res = CaptureAnalyzer.analyzeFile(at: url, kindHint: kind, modeHint: mode, capturedDate: date, context: ctx, spokenNote: note, style: style)
+            var finalURL = url
+            if shouldRename && res.shouldRename, let moved = CaptureFileOperations.safeRenameFile(at: url, toFileName: res.suggestedFileName) { finalURL = moved }
+            CaptureFileOperations.writeSpotlightComment(for: finalURL, result: res)
+            self.updateRustMeta(oldPath: path, newPath: finalURL.path != path ? finalURL.path : nil, res: res)
             DispatchQueue.main.async {
                 self.analyzingPaths.remove(path)
-                if let idx = self.videoBasket.firstIndex(where: { $0.sourcePath == path }) {
-                    self.videoBasket[idx].sourcePath = finalURL.path
-                    self.applyMetadata(result, toBasketIndex: idx)
-                }
+                if let i = self.videoBasket.firstIndex(where: { $0.sourcePath == path }) { self.videoBasket[i].sourcePath = finalURL.path; self.applyMeta(res, at: i) }
                 self.refreshAll()
-                if showResultToast {
-                    let label = result.displayTitle.isEmpty ? finalURL.lastPathComponent : result.displayTitle
-                    self.showToast("已离线识别为「\(result.category)」：\(label)", kind: .success, duration: 3.0)
-                }
+                if toastResult { self.showToast("已离线识别为「\(res.category)」：\(res.displayTitle.isEmpty ? finalURL.lastPathComponent : res.displayTitle)", kind: .success) }
             }
         }
     }
 
-    private func applyMetadata(_ result: CaptureAnalysisResult, toBasketIndex idx: Int) {
-        guard idx < videoBasket.count else { return }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        videoBasket[idx].displayTitle = result.displayTitle.isEmpty ? nil : result.displayTitle
-        videoBasket[idx].category = result.category.isEmpty ? nil : result.category
-        videoBasket[idx].contentDate = result.contentDate
-        videoBasket[idx].capturedAt = df.string(from: result.capturedDate)
-        videoBasket[idx].appName = result.appName
-        videoBasket[idx].summary = result.summary.isEmpty ? nil : result.summary
+    private func applyMeta(_ r: CaptureAnalysisResult, at i: Int) {
+        guard i < videoBasket.count else { return }
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
+        videoBasket[i].displayTitle = r.displayTitle.isEmpty ? nil : r.displayTitle
+        videoBasket[i].category = r.category.isEmpty ? nil : r.category
+        videoBasket[i].contentDate = r.contentDate; videoBasket[i].capturedAt = df.string(from: r.capturedDate)
+        videoBasket[i].appName = r.appName; videoBasket[i].summary = r.summary.isEmpty ? nil : r.summary
     }
 
-    private func updateRustCaptureMetadata(oldPath: String, newPath: String?, result: CaptureAnalysisResult?) {
-        let title = (result?.displayTitle.isEmpty == false) ? result?.displayTitle : nil
-        let contentDate = result?.contentDate
-        let category = (result?.category.isEmpty == false) ? result?.category : nil
-        let appName = result?.appName
-        let summary = (result?.summary.isEmpty == false) ? result?.summary : nil
+    private func optC<R>(_ s: String?, _ f: (UnsafePointer<CChar>?) -> R) -> R { s.map { $0.withCString(f) } ?? f(nil) }
 
-        _ = withOptionalCString(oldPath) { oldPtr in
-            withOptionalCString(newPath) { newPtr in
-                withOptionalCString(title) { titlePtr in
-                    withOptionalCString(contentDate) { datePtr in
-                        withOptionalCString(category) { catPtr in
-                            withOptionalCString(appName) { appPtr in
-                                withOptionalCString(summary) { sumPtr in
-                                    self.callRustString {
-                                        cf_update_capture_metadata(oldPtr, newPtr, titlePtr, datePtr, catPtr, appPtr, sumPtr)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
-        guard let value else {
-            return body(nil)
-        }
-        return value.withCString { ptr in
-            body(ptr)
-        }
+    private func updateRustMeta(oldPath: String, newPath: String?, res: CaptureAnalysisResult?) {
+        _ = optC(oldPath) { op in optC(newPath) { np in optC(res?.displayTitle.isEmpty == false ? res?.displayTitle : nil) { dt in
+            optC(res?.contentDate) { cd in optC(res?.category.isEmpty == false ? res?.category : nil) { cat in
+                optC(res?.appName) { app in optC(res?.summary.isEmpty == false ? res?.summary : nil) { sum in
+                    self.rustCall { cf_update_capture_metadata(op, np, dt, cd, cat, app, sum) }
+                } }
+            } }
+        } } }
     }
 
     func pinImage(path: String) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if self.pinManager == nil {
-                self.pinManager = PinnedImageManager()
-            }
-            if self.pinManager?.pinImage(at: path) == true {
+            if self.pinManager == nil { self.pinManager = PinnedImageManager() }
+            if self.pinManager?.pinImage(at: path, onFeedback: { [weak self] m, k in self?.showToast(m, kind: k, hud: true) }) == true {
                 self.pinnedCount = self.pinManager?.activeCount ?? 0
-                self.showToast("已置顶钉屏（滚轮可缩放，双击关闭）", kind: .info, duration: 2.8, showFloatingHUD: true)
-            } else {
-                self.showToast("无法钉屏：图片文件不存在或无法读取", kind: .error, showFloatingHUD: true)
-            }
+                self.showToast("已置顶钉屏（滚轮缩放，右键识字，双击关闭）", kind: .info, duration: 2.8, hud: true)
+            } else { self.showToast("无法钉屏：图片文件不存在", kind: .error, hud: true) }
         }
     }
 
-    func closeAllPins() {
-        Task { @MainActor [weak self] in
-            self?.pinManager?.closeAll()
-            self?.pinnedCount = 0
-            self?.showToast("已关闭全部悬浮贴图", kind: .info)
-        }
-    }
+    func closeAllPins() { Task { @MainActor [weak self] in self?.pinManager?.closeAll(); self?.pinnedCount = 0; self?.showToast("已关闭全部贴图") } }
 
-    func isInBasket(path: String) -> Bool {
-        videoBasket.contains(where: { $0.sourcePath == path })
-    }
-
+    func isInBasket(path: String) -> Bool { videoBasket.contains { $0.sourcePath == path } }
     func toggleBasketItem(from item: HistoryItem) {
-        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path }) {
-            videoBasket.remove(at: idx)
-            showToast("已从 AI Agent 素材篮移除", kind: .info)
-        } else {
-            let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US_POSIX")
-            df.dateFormat = "yyyy-MM-dd HH:mm"
-            let capturedAtStr = df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)))
-            addBasketItem(
-                path: item.path,
-                kind: kind,
-                note: "",
-                durationSecs: item.duration_secs,
-                displayTitle: item.display_title,
-                category: item.category,
-                contentDate: item.content_date,
-                capturedAt: capturedAtStr,
-                appName: item.app_name,
-                summary: item.summary
-            )
-            showToast("已加入 AI Agent 素材篮（共 \(videoBasket.count) 项）", kind: .success)
-        }
+        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == item.path }) { videoBasket.remove(at: idx); showToast("已从素材篮移除"); return }
+        let kind = item.kind == "recording" ? "recording" : (item.mode == "voice_annotated" ? "annotated" : "screenshot")
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm"
+        addBasketItem(path: item.path, kind: kind, note: "", durationSecs: item.duration_secs, displayTitle: item.display_title, category: item.category, contentDate: item.content_date, capturedAt: df.string(from: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch))), appName: item.app_name, summary: item.summary)
+        showToast("已加入 AI Agent 素材篮（共 \(videoBasket.count) 项）", kind: .success)
     }
 
-    func addBasketItem(
-        path: String,
-        kind: String,
-        note: String,
-        durationSecs: UInt64?,
-        displayTitle: String? = nil,
-        category: String? = nil,
-        contentDate: String? = nil,
-        capturedAt: String? = nil,
-        appName: String? = nil,
-        summary: String? = nil
-    ) {
-        if let idx = videoBasket.firstIndex(where: { $0.sourcePath == path }) {
-            if !note.isEmpty {
-                videoBasket[idx].note = note
-            }
-            if let displayTitle { videoBasket[idx].displayTitle = displayTitle }
-            if let category { videoBasket[idx].category = category }
-            if let contentDate { videoBasket[idx].contentDate = contentDate }
-            if let capturedAt { videoBasket[idx].capturedAt = capturedAt }
-            if let appName { videoBasket[idx].appName = appName }
-            if let summary { videoBasket[idx].summary = summary }
+    func addBasketItem(path: String, kind: String, note: String, durationSecs: UInt64?, displayTitle: String? = nil, category: String? = nil, contentDate: String? = nil, capturedAt: String? = nil, appName: String? = nil, summary: String? = nil) {
+        if let i = videoBasket.firstIndex(where: { $0.sourcePath == path }) {
+            if !note.isEmpty { videoBasket[i].note = note }
+            if let v = displayTitle { videoBasket[i].displayTitle = v }; if let v = category { videoBasket[i].category = v }
+            if let v = contentDate { videoBasket[i].contentDate = v }; if let v = capturedAt { videoBasket[i].capturedAt = v }
+            if let v = appName { videoBasket[i].appName = v }; if let v = summary { videoBasket[i].summary = v }
             return
         }
-        videoBasket.append(
-            VideoBasketItem(
-                id: UUID().uuidString,
-                sourcePath: path,
-                kind: kind,
-                note: note,
-                durationSecs: durationSecs,
-                displayTitle: displayTitle,
-                category: category,
-                contentDate: contentDate,
-                capturedAt: capturedAt,
-                appName: appName,
-                summary: summary
-            )
-        )
+        videoBasket.append(VideoBasketItem(id: UUID().uuidString, sourcePath: path, kind: kind, note: note, durationSecs: durationSecs, displayTitle: displayTitle, category: category, contentDate: contentDate, capturedAt: capturedAt, appName: appName, summary: summary))
     }
 
-    func removeBasketItem(id: String) {
-        videoBasket.removeAll(where: { $0.id == id })
-    }
-
+    func removeBasketItem(id: String) { videoBasket.removeAll { $0.id == id } }
     func moveBasketItem(id: String, offset: Int) {
-        guard let idx = videoBasket.firstIndex(where: { $0.id == id }) else { return }
-        let target = idx + offset
-        guard target >= 0 && target < videoBasket.count else { return }
-        let elem = videoBasket.remove(at: idx)
-        videoBasket.insert(elem, at: target)
+        guard let i = videoBasket.firstIndex(where: { $0.id == id }), (0..<videoBasket.count).contains(i + offset) else { return }
+        videoBasket.insert(videoBasket.remove(at: i), at: i + offset)
     }
-
-    func updateBasketNote(id: String, note: String) {
-        if let idx = videoBasket.firstIndex(where: { $0.id == id }) {
-            videoBasket[idx].note = note
-        }
-    }
-
-    func clearBasket() {
-        videoBasket.removeAll()
-        showToast("已清空 AI Agent 素材篮", kind: .info)
-    }
+    func updateBasketNote(id: String, note: String) { if let i = videoBasket.firstIndex(where: { $0.id == id }) { videoBasket[i].note = note } }
+    func clearBasket() { videoBasket.removeAll(); showToast("已清空 AI Agent 素材篮") }
 
     func exportVideoBasket(openFolder: Bool = false) {
         let items = videoBasket
-        guard !items.isEmpty else {
-            showToast("素材篮还是空的，先点下方文件旁的收集图标加入", kind: .warning)
-            return
-        }
-        let baseDir = config.recording_dir.isEmpty
-            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path
-            : config.recording_dir
-
-        controlQueue.async { [weak self] in
-            guard let self else { return }
-            do {
-                let exported = try VideoBasketExporter.exportBundle(items: items, baseDir: baseDir)
-                DispatchQueue.main.async {
-                    self.flashStatusBarBadge("✓ 素材已复制")
-                    self.showToast(
-                        "已打包 \(exported.itemCount) 项素材并复制指令，直接粘贴给任意 AI Agent 即可使用 ✓",
-                        kind: .success,
-                        duration: 4.2,
-                        showFloatingHUD: true
-                    )
-                    if openFolder {
-                        SystemHardware.openFolder(path: exported.bundleDir)
-                    }
+        guard !items.isEmpty else { showToast("素材篮还是空的", kind: .warning); return }
+        let baseDir = config.recording_dir.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/ControlForge").path : config.recording_dir
+        let payload: [String: Any] = [
+            "base_dir": baseDir,
+            "items": items.map { it -> [String: Any] in
+                var d: [String: Any] = ["source_path": it.sourcePath, "kind": it.kind, "note": it.note]
+                if let v = it.durationSecs { d["duration_secs"] = v }
+                if let v = it.displayTitle { d["display_title"] = v }; if let v = it.category { d["category"] = v }
+                if let v = it.contentDate { d["content_date"] = v }; if let v = it.capturedAt { d["captured_at"] = v }
+                if let v = it.appName { d["app_name"] = v }; if let v = it.summary { d["summary"] = v }
+                return d
+            },
+        ]
+        ctrlQueue.async { [weak self] in
+            guard let self, let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { return }
+            let raw = json.withCString { ptr in self.rustCall { cf_export_basket_json(ptr) } }
+            DispatchQueue.main.async {
+                guard let raw, let d = raw.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                    self.showToast("导出素材包失败", kind: .error, hud: true); return
                 }
-            } catch {
-                DispatchQueue.main.async {
-                    self.showToast("导出素材包失败：\(error.localizedDescription)", kind: .error, showFloatingHUD: true)
+                guard obj["ok"] as? Bool == true, let prompt = obj["prompt_text"] as? String, let dir = obj["bundle_dir"] as? String else {
+                    self.showToast(obj["message"] as? String ?? "导出素材包失败", kind: .error, hud: true); return
                 }
+                SystemHardware.copyTextToPasteboard(prompt)
+                self.flashBadge("✓ 素材已复制")
+                self.showToast("已打包 \(obj["item_count"] as? Int ?? items.count) 项素材并复制指令，直接粘贴给任意 AI Agent ✓", kind: .success, duration: 4.2, hud: true)
+                if openFolder { SystemHardware.openFolder(path: dir) }
             }
         }
     }
 
-    private func handleGenericResponse(_ raw: String?, successKind: ToastKind, showFloatingHUD: Bool) {
-        guard let raw, let data = raw.data(using: .utf8),
-              let res = try? JSONDecoder().decode(GenericActionResponse.self, from: data) else {
-            return
-        }
-        showToast(
-            res.message,
-            kind: res.ok ? successKind : .error,
-            duration: res.ok ? 2.8 : 4.5,
-            showFloatingHUD: showFloatingHUD
-        )
+    private func handleGeneric(_ raw: String?, okKind: ToastKind, hud: Bool) {
+        guard let res = decode(raw, GenericActionResponse.self) else { return }
+        showToast(res.message, kind: res.ok ? okKind : .error, duration: res.ok ? 2.8 : 4.5, hud: hud)
     }
 
     static func formatDuration(_ secs: UInt64) -> String {
-        let h = secs / 3600
-        let m = (secs % 3600) / 60
-        let s = secs % 60
-        if h > 0 {
-            return String(format: "%02d:%02d:%02d", h, m, s)
-        }
-        return String(format: "%02d:%02d", m, s)
+        let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60)
+        return h > 0 ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 }

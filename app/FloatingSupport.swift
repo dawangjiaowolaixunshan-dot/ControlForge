@@ -3,17 +3,10 @@ import Carbon
 import SwiftUI
 
 enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
-    case togglePanel
-    case screenshotRegion
-    case screenshotFullscreen
-    case ocrRegion
-    case voiceAnnotateRegion
-    case toggleRecordFullscreen
-    case toggleRecordRegion
-    case emergencyReset
+    case togglePanel, screenshotRegion, screenshotFullscreen, ocrRegion, voiceAnnotateRegion
+    case toggleRecordFullscreen, toggleRecordRegion, emergencyReset
 
     var id: String { rawValue }
-
     var title: String {
         switch self {
         case .togglePanel: return "呼出 / 收起控台"
@@ -26,80 +19,43 @@ enum HotKeyAction: String, CaseIterable, Identifiable, Codable {
         case .emergencyReset: return "急救复位录屏"
         }
     }
-
     var hotKeyNumber: UInt32 {
         switch self {
-        case .togglePanel: return 1
-        case .screenshotRegion: return 2
-        case .screenshotFullscreen: return 3
-        case .toggleRecordFullscreen: return 4
-        case .toggleRecordRegion: return 5
-        case .emergencyReset: return 6
-        case .ocrRegion: return 7
-        case .voiceAnnotateRegion: return 8
+        case .togglePanel: return 1; case .screenshotRegion: return 2; case .screenshotFullscreen: return 3
+        case .toggleRecordFullscreen: return 4; case .toggleRecordRegion: return 5; case .emergencyReset: return 6
+        case .ocrRegion: return 7; case .voiceAnnotateRegion: return 8
         }
     }
-
     var defaultBinding: HotKeyBinding {
-        let optShift = UInt32(optionKey | shiftKey)
+        let m = UInt32(optionKey | shiftKey)
         switch self {
-        case .togglePanel:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_C), modifiers: optShift, key: "C")
-        case .screenshotRegion:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_4), modifiers: optShift, key: "4")
-        case .screenshotFullscreen:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_3), modifiers: optShift, key: "3")
-        case .ocrRegion:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_O), modifiers: optShift, key: "O")
-        case .voiceAnnotateRegion:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_V), modifiers: optShift, key: "V")
-        case .toggleRecordFullscreen:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_5), modifiers: optShift, key: "5")
-        case .toggleRecordRegion:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_6), modifiers: optShift, key: "6")
-        case .emergencyReset:
-            return HotKeyBinding(code: UInt32(kVK_ANSI_X), modifiers: optShift, key: "X")
+        case .togglePanel: return .init(code: UInt32(kVK_ANSI_C), modifiers: m, key: "C")
+        case .screenshotRegion: return .init(code: UInt32(kVK_ANSI_4), modifiers: m, key: "4")
+        case .screenshotFullscreen: return .init(code: UInt32(kVK_ANSI_3), modifiers: m, key: "3")
+        case .ocrRegion: return .init(code: UInt32(kVK_ANSI_O), modifiers: m, key: "O")
+        case .voiceAnnotateRegion: return .init(code: UInt32(kVK_ANSI_V), modifiers: m, key: "V")
+        case .toggleRecordFullscreen: return .init(code: UInt32(kVK_ANSI_5), modifiers: m, key: "5")
+        case .toggleRecordRegion: return .init(code: UInt32(kVK_ANSI_6), modifiers: m, key: "6")
+        case .emergencyReset: return .init(code: UInt32(kVK_ANSI_X), modifiers: m, key: "X")
         }
     }
 }
 
 struct HotKeyBinding: Codable, Equatable {
-    static let modifierMask = UInt32(cmdKey | optionKey | controlKey | shiftKey)
-
     let code: UInt32
     let modifiers: UInt32
     let key: String
 
     var label: String {
-        var prefix = ""
-        if modifiers & UInt32(controlKey) != 0 { prefix += "⌃" }
-        if modifiers & UInt32(optionKey) != 0 { prefix += "⌥" }
-        if modifiers & UInt32(shiftKey) != 0 { prefix += "⇧" }
-        if modifiers & UInt32(cmdKey) != 0 { prefix += "⌘" }
-        return prefix + key
+        (modifiers & UInt32(controlKey) != 0 ? "⌃" : "") + (modifiers & UInt32(optionKey) != 0 ? "⌥" : "") +
+        (modifiers & UInt32(shiftKey) != 0 ? "⇧" : "") + (modifiers & UInt32(cmdKey) != 0 ? "⌘" : "") + key
     }
 
-    static func from(event: NSEvent) -> HotKeyBinding? {
-        let flags = event.modifierFlags
-        var mods: UInt32 = 0
-        if flags.contains(.command) { mods |= UInt32(cmdKey) }
-        if flags.contains(.option) { mods |= UInt32(optionKey) }
-        if flags.contains(.control) { mods |= UInt32(controlKey) }
-        if flags.contains(.shift) { mods |= UInt32(shiftKey) }
-
-        // 必须包含 ⌘ / ⌥ / ⌃ 至少一个修饰键，避免劫持正常打字
-        guard (mods & UInt32(cmdKey | optionKey | controlKey)) != 0 else {
-            return nil
-        }
-
-        let code = UInt32(event.keyCode)
-        guard let label = displayKey(for: code, fallback: event.charactersIgnoringModifiers) else {
-            return nil
-        }
-        return HotKeyBinding(code: code, modifiers: mods, key: label)
-    }
-
-    private static func displayKey(for code: UInt32, fallback: String?) -> String? {
+    static func from(event: NSEvent) -> Self? {
+        let f = event.modifierFlags
+        let mods = (f.contains(.command) ? UInt32(cmdKey) : 0) | (f.contains(.option) ? UInt32(optionKey) : 0) |
+                   (f.contains(.control) ? UInt32(controlKey) : 0) | (f.contains(.shift) ? UInt32(shiftKey) : 0)
+        guard (mods & UInt32(cmdKey | optionKey | controlKey)) != 0 else { return nil }
         let table: [Int: String] = [
             kVK_ANSI_0: "0", kVK_ANSI_1: "1", kVK_ANSI_2: "2", kVK_ANSI_3: "3", kVK_ANSI_4: "4",
             kVK_ANSI_5: "5", kVK_ANSI_6: "6", kVK_ANSI_7: "7", kVK_ANSI_8: "8", kVK_ANSI_9: "9",
@@ -108,260 +64,127 @@ struct HotKeyBinding: Codable, Equatable {
             kVK_ANSI_K: "K", kVK_ANSI_L: "L", kVK_ANSI_M: "M", kVK_ANSI_N: "N", kVK_ANSI_O: "O",
             kVK_ANSI_P: "P", kVK_ANSI_Q: "Q", kVK_ANSI_R: "R", kVK_ANSI_S: "S", kVK_ANSI_T: "T",
             kVK_ANSI_U: "U", kVK_ANSI_V: "V", kVK_ANSI_W: "W", kVK_ANSI_X: "X", kVK_ANSI_Y: "Y",
-            kVK_ANSI_Z: "Z",
-            kVK_Space: "␣",
-            kVK_ANSI_Grave: "`",
-            kVK_ANSI_Minus: "-",
-            kVK_ANSI_Equal: "=",
-            kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4",
-            kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8",
-            kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
+            kVK_ANSI_Z: "Z", kVK_Space: "␣", kVK_ANSI_Grave: "`", kVK_ANSI_Minus: "-", kVK_ANSI_Equal: "=",
+            kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
+            kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
         ]
-        if let mapped = table[Int(code)] {
-            return mapped
-        }
-        guard let raw = fallback?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.count == 1 else {
-            return nil
-        }
-        return raw.uppercased()
+        let code = UInt32(event.keyCode)
+        let k = table[Int(code)] ?? event.charactersIgnoringModifiers?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let k, !k.isEmpty, k.count <= 3 else { return nil }
+        return HotKeyBinding(code: code, modifiers: mods, key: k)
     }
 }
 
-/// 原生 Carbon 多热键管理器：独占注册、准确按 ID 分发、支持设置页即时录键改键与冲突检测。
+/// 原生 Carbon 多热键管理器
 @MainActor
 final class HotKeyCenter: ObservableObject {
     @Published private(set) var bindings: [HotKeyAction: HotKeyBinding] = [:]
     @Published private(set) var errors: [HotKeyAction: String] = [:]
-    @Published var recordingAction: HotKeyAction? = nil
-    @Published var feedbackMessage: String? = nil
+    @Published var recordingAction: HotKeyAction?
+    @Published var feedbackMessage: String?
 
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRefs: [HotKeyAction: EventHotKeyRef] = [:]
     private var recorderMonitor: Any?
     private let onTrigger: (HotKeyAction) -> Void
-
-    private static let signature: OSType = 0x4346474B // 'CFGK'
+    private static let signature: OSType = 0x4346474B
     private static let defaultsKey = "ControlForge.HotKeyBindings.v1"
 
     init(onTrigger: @escaping (HotKeyAction) -> Void) {
         self.onTrigger = onTrigger
-        loadBindings()
-        installHandler()
+        var loaded = Dictionary(uniqueKeysWithValues: HotKeyAction.allCases.map { ($0, $0.defaultBinding) })
+        if let d = UserDefaults.standard.data(forKey: Self.defaultsKey), let dec = try? JSONDecoder().decode([String: HotKeyBinding].self, from: d) {
+            for (k, v) in dec { if let a = HotKeyAction(rawValue: k) { loaded[a] = v } }
+        }
+        bindings = loaded
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        _ = InstallEventHandler(GetApplicationEventTarget(), { _, ev, ud in
+            guard let ev, let ud else { return OSStatus(eventNotHandledErr) }
+            let c = Unmanaged<HotKeyCenter>.fromOpaque(ud).takeUnretainedValue()
+            return MainActor.assumeIsolated { c.handleEvent(ev) }
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandlerRef)
         registerAll()
     }
 
     deinit {
-        for ref in hotKeyRefs.values {
-            UnregisterEventHotKey(ref)
-        }
-        if let handler = eventHandlerRef {
-            RemoveEventHandler(handler)
-        }
+        hotKeyRefs.values.forEach { UnregisterEventHotKey($0) }
+        if let h = eventHandlerRef { RemoveEventHandler(h) }
     }
 
-    func label(for action: HotKeyAction) -> String {
-        (bindings[action] ?? action.defaultBinding).label
-    }
+    func label(for a: HotKeyAction) -> String { (bindings[a] ?? a.defaultBinding).label }
+    func isActive(_ a: HotKeyAction) -> Bool { hotKeyRefs[a] != nil && errors[a] == nil }
 
-    func isActive(_ action: HotKeyAction) -> Bool {
-        hotKeyRefs[action] != nil && errors[action] == nil
-    }
-
-    private func loadBindings() {
-        var loaded: [HotKeyAction: HotKeyBinding] = [:]
-        for action in HotKeyAction.allCases {
-            loaded[action] = action.defaultBinding
-        }
-        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-           let decoded = try? JSONDecoder().decode([String: HotKeyBinding].self, from: data) {
-            for (k, v) in decoded {
-                if let action = HotKeyAction(rawValue: k) {
-                    loaded[action] = v
-                }
-            }
-        }
-        bindings = loaded
-    }
-
-    private func saveBindings() {
-        var raw: [String: HotKeyBinding] = [:]
-        for (k, v) in bindings {
-            raw[k.rawValue] = v
-        }
-        if let data = try? JSONEncoder().encode(raw) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
-
-    private func installHandler() {
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        _ = InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, event, userData in
-                guard let event, let userData else { return OSStatus(eventNotHandledErr) }
-                let center = Unmanaged<HotKeyCenter>.fromOpaque(userData).takeUnretainedValue()
-                return MainActor.assumeIsolated {
-                    center.handleCarbonEvent(event)
-                }
-            },
-            1,
-            &eventType,
-            selfPtr,
-            &eventHandlerRef
-        )
-    }
-
-    private func handleCarbonEvent(_ event: EventRef) -> OSStatus {
-        var incoming = EventHotKeyID()
-        let status = GetEventParameter(
-            event,
-            EventParamName(kEventParamDirectObject),
-            EventParamType(typeEventHotKeyID),
-            nil,
-            MemoryLayout<EventHotKeyID>.size,
-            nil,
-            &incoming
-        )
-        guard status == noErr, incoming.signature == Self.signature else {
+    private func handleEvent(_ ev: EventRef) -> OSStatus {
+        var inc = EventHotKeyID()
+        let st = GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &inc)
+        guard st == noErr, inc.signature == Self.signature, let a = HotKeyAction.allCases.first(where: { $0.hotKeyNumber == inc.id }) else {
             return OSStatus(eventNotHandledErr)
         }
-        guard let action = HotKeyAction.allCases.first(where: { $0.hotKeyNumber == incoming.id }) else {
-            return OSStatus(eventNotHandledErr)
-        }
-        DebugLogger.log("收到全局热键触发: \(action.rawValue) (\(label(for: action)))")
-        onTrigger(action)
-        return noErr
+        onTrigger(a); return noErr
     }
 
     func registerAll() {
-        unregisterAll()
-        for action in HotKeyAction.allCases {
-            let binding = bindings[action] ?? action.defaultBinding
-            _ = registerSingle(action: action, binding: binding)
+        hotKeyRefs.values.forEach { UnregisterEventHotKey($0) }; hotKeyRefs.removeAll()
+        for a in HotKeyAction.allCases {
+            let b = bindings[a] ?? a.defaultBinding
+            var ref: EventHotKeyRef?
+            let st = RegisterEventHotKey(b.code, b.modifiers, EventHotKeyID(signature: Self.signature, id: a.hotKeyNumber), GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &ref)
+            if st == noErr, let ref { hotKeyRefs[a] = ref; errors[a] = nil }
+            else { errors[a] = st == eventHotKeyExistsErr ? "已被其他软件或系统占用" : "注册失败（代码 \(st)）" }
         }
-    }
-
-    private func unregisterAll() {
-        for ref in hotKeyRefs.values {
-            UnregisterEventHotKey(ref)
-        }
-        hotKeyRefs.removeAll()
-    }
-
-    @discardableResult
-    private func registerSingle(action: HotKeyAction, binding: HotKeyBinding) -> Bool {
-        if let old = hotKeyRefs.removeValue(forKey: action) {
-            UnregisterEventHotKey(old)
-        }
-        var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: Self.signature, id: action.hotKeyNumber)
-        let status = RegisterEventHotKey(
-            binding.code,
-            binding.modifiers,
-            id,
-            GetApplicationEventTarget(),
-            UInt32(kEventHotKeyExclusive),
-            &ref
-        )
-        if status == noErr, let ref {
-            hotKeyRefs[action] = ref
-            errors[action] = nil
-            return true
-        }
-        if status == eventHotKeyExistsErr {
-            errors[action] = "已被其他软件或系统占用"
-        } else {
-            errors[action] = "注册失败（代码 \(status)）"
-        }
-        return false
     }
 
     func beginRecording(for action: HotKeyAction) {
-        cancelRecording()
-        recordingAction = action
+        cancelRecording(); recordingAction = action
         feedbackMessage = "请按下新组合键（需含 ⌥/⌘/⌃，按 Esc 取消）"
-        // 录制期间先暂挂当前键，避免触发旧动作
-        unregisterAll()
-
-        recorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            if event.keyCode == 53 { // Esc 取消录制
-                self.cancelRecording()
-                self.feedbackMessage = "已取消改键"
-                return nil
-            }
-            guard let candidate = HotKeyBinding.from(event: event) else {
-                self.feedbackMessage = "请搭配 ⌥ / ⌘ / ⌃ 与字母或数字组合"
-                return nil
-            }
-            self.applyRecordedBinding(candidate, for: action)
-            return nil
+        hotKeyRefs.values.forEach { UnregisterEventHotKey($0) }; hotKeyRefs.removeAll()
+        recorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
+            guard let self else { return ev }
+            if ev.keyCode == 53 { self.cancelRecording(); self.feedbackMessage = "已取消改键"; return nil }
+            guard let cand = HotKeyBinding.from(event: ev) else { self.feedbackMessage = "请搭配 ⌥ / ⌘ / ⌃ 与字母或数字组合"; return nil }
+            self.applyRecorded(cand, for: action); return nil
         }
     }
 
     func cancelRecording() {
-        if let monitor = recorderMonitor {
-            NSEvent.removeMonitor(monitor)
-            recorderMonitor = nil
-        }
-        if recordingAction != nil {
-            recordingAction = nil
-            registerAll()
-        }
+        if let m = recorderMonitor { NSEvent.removeMonitor(m); recorderMonitor = nil }
+        if recordingAction != nil { recordingAction = nil; registerAll() }
     }
 
-    private func applyRecordedBinding(_ candidate: HotKeyBinding, for action: HotKeyAction) {
-        if let monitor = recorderMonitor {
-            NSEvent.removeMonitor(monitor)
-            recorderMonitor = nil
-        }
+    private func applyRecorded(_ cand: HotKeyBinding, for action: HotKeyAction) {
+        if let m = recorderMonitor { NSEvent.removeMonitor(m); recorderMonitor = nil }
         recordingAction = nil
-
-        // 检查是否与控台内部另一条冲突
-        if let conflict = bindings.first(where: { $0.key != action && $0.value == candidate })?.key {
-            registerAll()
-            feedbackMessage = "「\(candidate.label)」已分配给「\(conflict.title)」，请换一个组合键"
-            return
+        if let conflict = bindings.first(where: { $0.key != action && $0.value == cand })?.key {
+            registerAll(); feedbackMessage = "「\(cand.label)」已分配给「\(conflict.title)」"; return
         }
-
         let old = bindings[action] ?? action.defaultBinding
-        bindings[action] = candidate
-        registerAll()
-
+        bindings[action] = cand; registerAll()
         if isActive(action) {
-            saveBindings()
-            feedbackMessage = "「\(action.title)」已更新为 \(candidate.label)"
+            if let d = try? JSONEncoder().encode(Dictionary(uniqueKeysWithValues: bindings.map { ($0.key.rawValue, $0.value) })) {
+                UserDefaults.standard.set(d, forKey: Self.defaultsKey)
+            }
+            feedbackMessage = "「\(action.title)」已更新为 \(cand.label)"
         } else {
-            // 系统或其他应用占用了该按键，自动回退旧键并清晰提示
-            bindings[action] = old
-            registerAll()
-            feedbackMessage = "「\(candidate.label)」已被系统或其他软件占用（若是 ⌘⇧3/4/5 请先在系统键盘设置里关闭自带截屏键）"
+            bindings[action] = old; registerAll()
+            feedbackMessage = "「\(cand.label)」已被系统或其他软件占用"
         }
     }
 
     func resetDefaults() {
         cancelRecording()
-        for action in HotKeyAction.allCases {
-            bindings[action] = action.defaultBinding
+        HotKeyAction.allCases.forEach { bindings[$0] = $0.defaultBinding }
+        if let d = try? JSONEncoder().encode(Dictionary(uniqueKeysWithValues: bindings.map { ($0.key.rawValue, $0.value) })) {
+            UserDefaults.standard.set(d, forKey: Self.defaultsKey)
         }
-        saveBindings()
-        registerAll()
-        feedbackMessage = "已恢复默认 8 组快捷键"
+        registerAll(); feedbackMessage = "已恢复默认 8 组快捷键"
     }
 
     func openKeyboardShortcutsSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
-            NSWorkspace.shared.open(url)
-        }
+        if let u = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(u) }
     }
 }
 
-/// 录屏专属迷你悬浮停止条：选区录屏自动紧贴选区红框外缘（优先正下方，空间不足自动翻转到正上方），并直接印出停录快捷键提示。
+/// 录屏迷你悬浮停止条（自动贴合选区红框外缘 + 显示停录快捷键）
 final class RecordingHUDController {
     private var panel: NSPanel?
     private let store: ControlCenterStore
@@ -369,100 +192,39 @@ final class RecordingHUDController {
     private let onOpenMainPanel: () -> Void
 
     init(store: ControlCenterStore, hotKeys: HotKeyCenter, onOpenMainPanel: @escaping () -> Void) {
-        self.store = store
-        self.hotKeys = hotKeys
-        self.onOpenMainPanel = onOpenMainPanel
+        self.store = store; self.hotKeys = hotKeys; self.onOpenMainPanel = onOpenMainPanel
     }
 
     func syncVisibility() {
-        if store.recorder.isRecording || store.recorder.isStopping {
-            showIfNeeded()
-        } else {
-            hide()
-        }
+        if store.recorder.isRecording || store.recorder.isStopping { showIfNeeded() } else { hide() }
     }
 
     private func showIfNeeded() {
-        if let panel {
-            if !panel.isVisible {
-                positionSmartly(panel)
-                panel.orderFrontRegardless()
-            }
-            return
-        }
-
-        let hudView = RecordingHUDView(
-            store: store,
-            hotKeys: hotKeys,
-            onStop: { [weak self] in self?.store.stopRecording() },
-            onOpenPanel: onOpenMainPanel
-        )
-        let host = NSHostingController(rootView: hudView)
+        if let p = panel { if !p.isVisible { position(p); p.orderFrontRegardless() }; return }
         let size = NSSize(width: 254, height: 36)
-
-        let p = NSPanel(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.level = .statusBar
-        p.isMovableByWindowBackground = true
-        p.hidesOnDeactivate = false
-        p.sharingType = .none // 尽量不把自身红胶囊录进画面
+        let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar
+        p.isMovableByWindowBackground = true; p.hidesOnDeactivate = false; p.sharingType = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.contentViewController = host
-        p.setContentSize(size)
-
-        positionSmartly(p)
-        p.orderFrontRegardless()
-        self.panel = p
+        p.contentViewController = NSHostingController(rootView: RecordingHUDView(store: store, hotKeys: hotKeys, onStop: { [weak self] in self?.store.stopRecording() }, onOpenPanel: onOpenMainPanel))
+        p.setContentSize(size); position(p); p.orderFrontRegardless(); panel = p
     }
 
-    private func positionSmartly(_ panel: NSPanel) {
+    private func position(_ p: NSPanel) {
         guard let primary = NSScreen.screens.first else { return }
-        let screen = NSScreen.main ?? primary
-        let visible = screen.visibleFrame
-        let panelW = panel.frame.width
-        let panelH = panel.frame.height
-        let gap: CGFloat = 12
-
-        if let rect = store.recorder.region {
-            let primaryHeight = primary.frame.height
-            let regionBottomY = primaryHeight - CGFloat(rect.y) - CGFloat(rect.height)
-            let regionTopY = primaryHeight - CGFloat(rect.y)
-            let regionMidX = CGFloat(rect.x) + CGFloat(rect.width) / 2
-
-            let clampedX = min(
-                max(regionMidX - panelW / 2, visible.minX + 10),
-                visible.maxX - panelW - 10
-            )
-
-            // 优先紧贴选区红框正下方外缘；底部空间不够时自动翻到正上方外缘
-            let belowY = regionBottomY - panelH - gap
-            let aboveY = regionTopY + gap
-            if belowY >= visible.minY + 6 {
-                panel.setFrameOrigin(NSPoint(x: round(clampedX), y: round(belowY)))
-                return
-            } else if aboveY + panelH <= visible.maxY - 6 {
-                panel.setFrameOrigin(NSPoint(x: round(clampedX), y: round(aboveY)))
-                return
-            }
+        let vis = (NSScreen.main ?? primary).visibleFrame
+        let (pw, ph) = (p.frame.width, p.frame.height)
+        if let r = store.recorder.region {
+            let bottomY = primary.frame.height - CGFloat(r.y) - CGFloat(r.height)
+            let topY = primary.frame.height - CGFloat(r.y)
+            let cx = min(max(CGFloat(r.x) + CGFloat(r.width) / 2 - pw / 2, vis.minX + 10), vis.maxX - pw - 10)
+            if bottomY - ph - 12 >= vis.minY + 6 { p.setFrameOrigin(NSPoint(x: round(cx), y: round(bottomY - ph - 12))); return }
+            if topY + 12 + ph <= vis.maxY - 6 { p.setFrameOrigin(NSPoint(x: round(cx), y: round(topY + 12))); return }
         }
-
-        // 全屏录屏或选区撑满上下边缘时，稳稳停靠在右上角顶栏正下方
-        let x = visible.maxX - panelW - 14
-        let y = visible.maxY - panelH - 8
-        panel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+        p.setFrameOrigin(NSPoint(x: round(vis.maxX - pw - 14), y: round(vis.maxY - ph - 8)))
     }
 
-    func hide() {
-        panel?.orderOut(nil)
-        panel = nil
-    }
+    func hide() { panel?.orderOut(nil); panel = nil }
 }
 
 private struct RecordingHUDView: View {
@@ -471,159 +233,160 @@ private struct RecordingHUDView: View {
     let onStop: () -> Void
     let onOpenPanel: () -> Void
 
-    private var stopShortcutLabel: String {
-        let isRegion = store.recorder.mode.contains("region") || store.recorder.region != nil
-        return hotKeys.label(for: isRegion ? .toggleRecordRegion : .toggleRecordFullscreen)
+    private var stopKey: String {
+        hotKeys.label(for: (store.recorder.mode.contains("region") || store.recorder.region != nil) ? .toggleRecordRegion : .toggleRecordFullscreen)
     }
-
     var body: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(Color.red)
-                .frame(width: 8, height: 8)
-
-            Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs))
-                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundColor(.white)
-
-            Divider()
-                .frame(height: 14)
-                .background(Color.white.opacity(0.25))
-
+            Circle().fill(Color.red).frame(width: 8, height: 8)
+            Text(ControlCenterStore.formatDuration(store.recorder.elapsed_secs)).font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit()).foregroundColor(.white)
+            Divider().frame(height: 14).background(Color.white.opacity(0.25))
             Button(action: onStop) {
                 HStack(spacing: 4) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9))
-                    Text(store.recorder.isStopping ? "收尾中…" : "停止")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Image(systemName: "stop.fill").font(.system(size: 9))
+                    Text(store.recorder.isStopping ? "收尾中…" : "停止").font(.system(size: 11.5, weight: .semibold))
                     if !store.recorder.isStopping {
-                        Text(stopShortcutLabel)
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.white.opacity(0.22))
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        Text(stopKey).font(.system(size: 10, weight: .medium).monospacedDigit()).padding(.horizontal, 4).padding(.vertical, 1).background(Color.white.opacity(0.22)).clipShape(RoundedRectangle(cornerRadius: 4))
                     }
-                }
-                .foregroundColor(.white)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.red)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(store.recorder.isStopping)
-            .help("点击停止并保存，或直接按键盘快捷键 \(stopShortcutLabel)")
-
-            Button(action: onOpenPanel) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.8))
-            }
-            .buttonStyle(.plain)
-            .help("展开控台面板")
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.86))
-        .overlay(
-            Capsule()
-                .stroke(Color.red.opacity(0.6), lineWidth: 1)
-        )
-        .clipShape(Capsule())
+                }.foregroundColor(.white).padding(.horizontal, 9).padding(.vertical, 4).background(Color.red).clipShape(Capsule())
+            }.buttonStyle(.plain).disabled(store.recorder.isStopping)
+            Button(action: onOpenPanel) { Image(systemName: "slider.horizontal.3").font(.system(size: 11)).foregroundColor(.white.opacity(0.8)) }.buttonStyle(.plain)
+        }.padding(.horizontal, 11).padding(.vertical, 6).background(Color.black.opacity(0.86))
+            .overlay(Capsule().stroke(Color.red.opacity(0.6), lineWidth: 1)).clipShape(Capsule())
     }
 }
 
-/// 全局轻量提示浮窗：面板关闭时按下快捷键也能立刻在屏幕右上角看到清晰反馈，绝不静默吞错。
+/// 全局轻量提示浮窗
 final class FeedbackHUDController {
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
 
     func show(message: String, kind: ToastKind) {
         hideWork?.cancel()
-
-        let view = FeedbackHUDView(message: message, kind: kind)
-        let host = NSHostingController(rootView: view)
+        let host = NSHostingController(rootView: FeedbackHUDView(message: message, kind: kind))
         host.view.layoutSubtreeIfNeeded()
-        let fitted = host.view.fittingSize
-        let size = NSSize(width: min(max(fitted.width, 160), 380), height: max(fitted.height, 36))
-
-        let p: NSPanel
-        if let existing = panel {
-            p = existing
-            p.contentViewController = host
-        } else {
-            p = NSPanel(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.hasShadow = true
-            p.level = .statusBar
-            p.ignoresMouseEvents = true
-            p.hidesOnDeactivate = false
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            p.contentViewController = host
-            self.panel = p
-        }
-
-        p.setContentSize(size)
-        if let screen = NSScreen.main ?? NSScreen.screens.first {
-            let visible = screen.visibleFrame
-            let x = visible.maxX - size.width - 14
-            let y = visible.maxY - size.height - 50
-            p.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+        let f = host.view.fittingSize
+        let size = NSSize(width: min(max(f.width, 160), 380), height: max(f.height, 36))
+        let p = panel ?? {
+            let np = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            np.isOpaque = false; np.backgroundColor = .clear; np.hasShadow = true; np.level = .statusBar
+            np.ignoresMouseEvents = true; np.hidesOnDeactivate = false; np.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            self.panel = np; return np
+        }()
+        p.contentViewController = host; p.setContentSize(size)
+        if let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 14), y: round(vis.maxY - size.height - 50)))
         }
         p.orderFrontRegardless()
-
-        let work = DispatchWorkItem { [weak self] in
-            self?.panel?.orderOut(nil)
-        }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (kind == .error || kind == .warning ? 4.2 : 2.2), execute: work)
+        let w = DispatchWorkItem { [weak self] in self?.panel?.orderOut(nil) }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + (kind == .error || kind == .warning ? 4.2 : 2.2), execute: w)
     }
-
-    func hide() {
-        hideWork?.cancel()
-        panel?.orderOut(nil)
-        panel = nil
-    }
+    func hide() { hideWork?.cancel(); panel?.orderOut(nil); panel = nil }
 }
 
 private struct FeedbackHUDView: View {
-    let message: String
-    let kind: ToastKind
-
-    private var dotColor: Color {
-        switch kind {
-        case .info: return .blue
-        case .success: return .green
-        case .warning: return .orange
-        case .error: return .red
-        }
+    let message: String; let kind: ToastKind
+    private var dot: Color { switch kind { case .info: return .blue; case .success: return .green; case .warning: return .orange; case .error: return .red } }
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(dot).frame(width: 8, height: 8)
+            Text(message).font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }.padding(.horizontal, 13).padding(.vertical, 8).background(Color.black.opacity(0.86))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(dot.opacity(0.55), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+}
+
+/// 截屏后 3 秒快捷轻浮条：不抢焦点，一键涂鸦/钉屏/秒识字/进素材篮/定位/撤回删图，悬停自动暂停倒计时
+@MainActor
+final class QuickCaptureBarController {
+    private var panel: NSPanel?
+    private var hideWork: DispatchWorkItem?
+    private var isHovered = false
+    private let store: ControlCenterStore
+
+    init(store: ControlCenterStore) { self.store = store }
+
+    func show(imagePath: String) {
+        hideWork?.cancel(); isHovered = false
+        let thumb = NSImage(contentsOfFile: imagePath)
+        let view = QuickCaptureBarView(
+            thumb: thumb,
+            onHover: { [weak self] h in self?.handleHover(h) },
+            onAnnotate: { [weak self] in self?.hide(); self?.store.annotateExistingImage(path: imagePath, dismissPanel: {}) },
+            onPin: { [weak self] in self?.hide(); self?.store.pinImage(path: imagePath) },
+            onOCR: { [weak self] in self?.hide(); self?.store.ocrExistingImage(path: imagePath) },
+            onBasket: { [weak self] in
+                self?.store.addBasketItem(path: imagePath, kind: "screenshot", note: "", durationSecs: nil)
+                self?.store.showToast("已加入 AI Agent 素材篮 ✓", kind: .success, hud: true)
+                self?.hide()
+            },
+            onReveal: { [weak self] in self?.hide(); SystemHardware.revealInFinder(path: imagePath) },
+            onDelete: { [weak self] in self?.hide(); self?.store.deleteHistoryItem(path: imagePath, deleteFile: true) },
+            onClose: { [weak self] in self?.hide() }
+        )
+        let size = NSSize(width: 392, height: 64)
+        let p = panel ?? {
+            let np = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            np.isOpaque = false; np.backgroundColor = .clear; np.hasShadow = true; np.level = .statusBar
+            np.hidesOnDeactivate = false; np.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            self.panel = np; return np
+        }()
+        p.contentViewController = NSHostingController(rootView: view); p.setContentSize(size)
+        if let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            p.setFrameOrigin(NSPoint(x: round(vis.maxX - size.width - 16), y: round(vis.minY + 18)))
+        }
+        p.orderFrontRegardless()
+        scheduleAutoHide(4.5)
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        isHovered = hovering
+        if hovering { hideWork?.cancel() } else { scheduleAutoHide(2.2) }
+    }
+    private func scheduleAutoHide(_ delay: TimeInterval) {
+        hideWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.isHovered == false { self?.hide() } }
+        hideWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+    func hide() { hideWork?.cancel(); panel?.orderOut(nil) }
+}
+
+private struct QuickCaptureBarView: View {
+    let thumb: NSImage?
+    let onHover: (Bool) -> Void
+    let onAnnotate, onPin, onOCR, onBasket, onReveal, onDelete, onClose: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 8, height: 8)
-            Text(message)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            if let thumb {
+                Image(nsImage: thumb).resizable().scaledToFill().frame(width: 52, height: 42).clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.25), lineWidth: 1))
+            }
+            HStack(spacing: 4) {
+                quickBtn("涂鸦", "pencil.and.outline", .pink, onAnnotate)
+                quickBtn("钉屏", "pin.fill", .orange, onPin)
+                quickBtn("识字", "text.viewfinder", .blue, onOCR)
+                quickBtn("入篮", "tray.and.arrow.down.fill", .purple, onBasket)
+                quickBtn("定位", "folder", .gray, onReveal)
+                quickBtn("删除", "trash", .red, onDelete)
+            }
+            Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.55)) }.buttonStyle(.plain)
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10).padding(.vertical, 8)
         .background(Color.black.opacity(0.86))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(dotColor.opacity(0.55), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onHover(perform: onHover)
+    }
+
+    private func quickBtn(_ title: String, _ icon: String, _ tint: Color, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 12.5, weight: .semibold)).foregroundColor(tint)
+                Text(title).font(.system(size: 9.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
+            }.frame(width: 44, height: 42).background(Color.white.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
     }
 }

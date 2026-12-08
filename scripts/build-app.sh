@@ -53,9 +53,7 @@ xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \
     app/CaptureAnalyzer.swift \
     app/BatchOrganizerWindow.swift \
     app/VoiceAnnotator.swift \
-    app/VideoBasket.swift \
     app/SystemAudioRecorder.swift \
-    app/ShowcaseRenderer.swift \
     app/FloatingSupport.swift \
     app/RustBridge.swift \
     app/ControlPanelView.swift \
