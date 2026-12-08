@@ -12,7 +12,7 @@ fn format_duration(secs: u64) -> String {
 fn unique_dir(base: &Path, folder: &str) -> PathBuf {
     let first = base.join(folder);
     if !first.exists() { return first; }
-    for idx in 2..1000 {
+    for idx in 1..1000 {
         let next = base.join(format!("{folder}_{idx}"));
         if !next.exists() { return next; }
     }
@@ -24,7 +24,7 @@ fn unique_rename_target(dir: &Path, desired_name: &str, src_path: &Path) -> Path
     if !candidate.exists() || paths_same_ignore_case(&candidate, src_path) { return candidate; }
     let stem = Path::new(desired_name).file_stem().and_then(|s| s.to_str()).unwrap_or("capture");
     let ext = Path::new(desired_name).extension().and_then(|s| s.to_str()).unwrap_or("");
-    for idx in 2..1000 {
+    for idx in 1..1000 {
         let next = if ext.is_empty() { dir.join(format!("{stem}_{idx}")) } else { dir.join(format!("{stem}_{idx}.{ext}")) };
         if !next.exists() { return next; }
     }
@@ -130,7 +130,7 @@ pub fn export_basket_json(input_json: &str) -> Result<String, String> {
     let dt = epoch_to_local_datetime(now_epoch_secs() as i64, None);
     let created_at = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
     let manifest_json = format!(
-        "{{\"generator\":\"ControlForge\",\"version\":\"0.6.0\",\"created_at\":{},\"bundle_dir\":{},\"items\":[{}]}}",
+        "{{\"generator\":\"ControlForge\",\"version\":\"0.4.0\",\"created_at\":{},\"bundle_dir\":{},\"items\":[{}]}}",
         json_str(&created_at), json_str(&bundle_str), entries.join(",")
     );
     fs::write(&manifest_path, manifest_json.as_bytes()).map_err(|e| format!("写入 manifest.json 失败: {e}"))?;

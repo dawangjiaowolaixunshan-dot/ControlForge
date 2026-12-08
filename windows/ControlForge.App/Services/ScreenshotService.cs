@@ -9,9 +9,6 @@ using ControlForge.App.Views;
 
 namespace ControlForge.App.Services;
 
-/// <summary>
-/// 屏幕像素快照提供者抽象，便于后续扩展 DXGI/WGC 与单元测试注入。
-/// </summary>
 public interface IScreenSnapshotProvider
 {
     PixelRect GetVirtualScreenBounds();
@@ -19,551 +16,170 @@ public interface IScreenSnapshotProvider
     BitmapSource CaptureBounds(PixelRect bounds);
 }
 
-/// <summary>
-/// 基于 Win32 GDI BitBlt (SRCCOPY | CAPTUREBLT) + GetDIBits 的全托管零 unsafe 屏幕抓图实现。
-/// </summary>
 public sealed class GdiScreenSnapshotProvider : IScreenSnapshotProvider
 {
     public PixelRect GetVirtualScreenBounds()
     {
-        int left = Win32Interop.GetSystemMetrics(Win32Interop.SM_XVIRTUALSCREEN);
-        int top = Win32Interop.GetSystemMetrics(Win32Interop.SM_YVIRTUALSCREEN);
-        int width = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXVIRTUALSCREEN);
-        int height = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYVIRTUALSCREEN);
-
-        if (width <= 0 || height <= 0)
-        {
-            width = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN);
-            height = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN);
-            left = 0;
-            top = 0;
-        }
-
-        if (width <= 0 || height <= 0)
-        {
-            throw new InvalidOperationException("无法获取有效虚拟桌面尺寸");
-        }
-
-        return new PixelRect(left, top, width, height);
+        int l = Win32Interop.GetSystemMetrics(Win32Interop.SM_XVIRTUALSCREEN), t = Win32Interop.GetSystemMetrics(Win32Interop.SM_YVIRTUALSCREEN);
+        int w = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXVIRTUALSCREEN), h = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYVIRTUALSCREEN);
+        if (w <= 0 || h <= 0) { l = 0; t = 0; w = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN); h = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN); }
+        return w > 0 && h > 0 ? new(l, t, w, h) : throw new InvalidOperationException("无法获取有效虚拟桌面尺寸");
     }
 
     public PixelRect GetActiveMonitorBounds()
     {
-        IntPtr hMonitor = IntPtr.Zero;
-        if (Win32Interop.GetCursorPos(out Win32Interop.POINT cursorPt))
+        IntPtr hm = Win32Interop.GetCursorPos(out var pt) ? Win32Interop.MonitorFromPoint(pt, Win32Interop.MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+        if (hm == IntPtr.Zero) hm = Win32Interop.MonitorFromPoint(new Win32Interop.POINT(), Win32Interop.MONITOR_DEFAULTTOPRIMARY);
+        if (hm != IntPtr.Zero)
         {
-            hMonitor = Win32Interop.MonitorFromPoint(cursorPt, Win32Interop.MONITOR_DEFAULTTONEAREST);
-        }
-
-        if (hMonitor == IntPtr.Zero)
-        {
-            var origin = new Win32Interop.POINT { X = 0, Y = 0 };
-            hMonitor = Win32Interop.MonitorFromPoint(origin, Win32Interop.MONITOR_DEFAULTTOPRIMARY);
-        }
-
-        if (hMonitor != IntPtr.Zero)
-        {
-            var info = new Win32Interop.MONITORINFO
+            var info = new Win32Interop.MONITORINFO { cbSize = (uint)Marshal.SizeOf<Win32Interop.MONITORINFO>() };
+            if (Win32Interop.GetMonitorInfoW(hm, ref info))
             {
-                cbSize = (uint)Marshal.SizeOf<Win32Interop.MONITORINFO>()
-            };
-            if (Win32Interop.GetMonitorInfoW(hMonitor, ref info))
-            {
-                PixelRect rect = PixelRect.FromEdges(
-                    info.rcMonitor.Left,
-                    info.rcMonitor.Top,
-                    info.rcMonitor.Right,
-                    info.rcMonitor.Bottom);
-                if (!rect.IsEmpty)
-                {
-                    return rect;
-                }
+                var r = PixelRect.FromEdges(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
+                if (!r.IsEmpty) return r;
             }
         }
-
-        int primaryWidth = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN);
-        int primaryHeight = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN);
-        if (primaryWidth <= 0 || primaryHeight <= 0)
-        {
-            return GetVirtualScreenBounds();
-        }
-
-        return new PixelRect(0, 0, primaryWidth, primaryHeight);
+        int pw = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN), ph = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN);
+        return pw > 0 && ph > 0 ? new(0, 0, pw, ph) : GetVirtualScreenBounds();
     }
 
     public BitmapSource CaptureBounds(PixelRect bounds)
     {
-        if (bounds.IsEmpty)
-        {
-            throw new ArgumentException("截屏区域宽高必须大于 0", nameof(bounds));
-        }
-
-        IntPtr screenDc = IntPtr.Zero;
-        IntPtr memDc = IntPtr.Zero;
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr oldBitmap = IntPtr.Zero;
-
+        if (bounds.IsEmpty) throw new ArgumentException("截屏区域宽高必须大于 0", nameof(bounds));
+        IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, hBmp = IntPtr.Zero, oldBmp = IntPtr.Zero;
         try
         {
-            screenDc = Win32Interop.GetDC(IntPtr.Zero);
-            if (screenDc == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("获取屏幕设备上下文失败");
-            }
-
-            memDc = Win32Interop.CreateCompatibleDC(screenDc);
-            if (memDc == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("创建内存兼容设备上下文失败");
-            }
-
-            hBitmap = Win32Interop.CreateCompatibleBitmap(screenDc, bounds.Width, bounds.Height);
-            if (hBitmap == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("创建兼容位图失败");
-            }
-
-            oldBitmap = Win32Interop.SelectObject(memDc, hBitmap);
-            if (oldBitmap == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("绑定兼容位图到设备上下文失败");
-            }
-
-            bool bltOk = Win32Interop.BitBlt(
-                memDc,
-                0,
-                0,
-                bounds.Width,
-                bounds.Height,
-                screenDc,
-                bounds.Left,
-                bounds.Top,
-                Win32Interop.SRCCOPY | Win32Interop.CAPTUREBLT);
-            if (!bltOk)
-            {
+            screenDc = Win32Interop.GetDC(IntPtr.Zero); if (screenDc == IntPtr.Zero) throw new InvalidOperationException("获取屏幕设备上下文失败");
+            memDc = Win32Interop.CreateCompatibleDC(screenDc); if (memDc == IntPtr.Zero) throw new InvalidOperationException("创建内存兼容设备上下文失败");
+            hBmp = Win32Interop.CreateCompatibleBitmap(screenDc, bounds.Width, bounds.Height); if (hBmp == IntPtr.Zero) throw new InvalidOperationException("创建兼容位图失败");
+            oldBmp = Win32Interop.SelectObject(memDc, hBmp); if (oldBmp == IntPtr.Zero) throw new InvalidOperationException("绑定兼容位图到设备上下文失败");
+            if (!Win32Interop.BitBlt(memDc, 0, 0, bounds.Width, bounds.Height, screenDc, bounds.Left, bounds.Top, Win32Interop.SRCCOPY | Win32Interop.CAPTUREBLT))
                 throw new InvalidOperationException("屏幕像素块复制失败");
-            }
-
-            // GetDIBits 前先还原选区，确保位图不处于被选入 DC 状态
-            _ = Win32Interop.SelectObject(memDc, oldBitmap);
-            oldBitmap = IntPtr.Zero;
-
-            int stride = checked(bounds.Width * 4);
-            int byteCount = checked(stride * bounds.Height);
-            var pixels = new byte[byteCount];
-
-            var bmi = new Win32Interop.BITMAPINFO
-            {
-                bmiHeader = new Win32Interop.BITMAPINFOHEADER
-                {
-                    biSize = (uint)Marshal.SizeOf<Win32Interop.BITMAPINFOHEADER>(),
-                    biWidth = bounds.Width,
-                    biHeight = -bounds.Height, // Top-down DIB
-                    biPlanes = 1,
-                    biBitCount = 32,
-                    biCompression = Win32Interop.BI_RGB,
-                    biSizeImage = (uint)byteCount
-                }
-            };
-
-            int scanLines = Win32Interop.GetDIBits(
-                memDc,
-                hBitmap,
-                0,
-                (uint)bounds.Height,
-                pixels,
-                ref bmi,
-                Win32Interop.DIB_RGB_COLORS);
-            if (scanLines <= 0)
-            {
-                throw new InvalidOperationException("读取 32 位 BGRA 像素数据失败");
-            }
-
-            BitmapSource bitmap = BitmapSource.Create(
-                bounds.Width,
-                bounds.Height,
-                96.0,
-                96.0,
-                PixelFormats.Bgr32,
-                null,
-                pixels,
-                stride);
-            bitmap.Freeze();
-            return bitmap;
+            _ = Win32Interop.SelectObject(memDc, oldBmp); oldBmp = IntPtr.Zero;
+            int stride = checked(bounds.Width * 4), total = checked(stride * bounds.Height);
+            var pixels = new byte[total];
+            var bmi = new Win32Interop.BITMAPINFO { bmiHeader = new Win32Interop.BITMAPINFOHEADER { biSize = (uint)Marshal.SizeOf<Win32Interop.BITMAPINFOHEADER>(), biWidth = bounds.Width, biHeight = -bounds.Height, biPlanes = 1, biBitCount = 32, biCompression = Win32Interop.BI_RGB, biSizeImage = (uint)total } };
+            if (Win32Interop.GetDIBits(memDc, hBmp, 0, (uint)bounds.Height, pixels, ref bmi, Win32Interop.DIB_RGB_COLORS) <= 0) throw new InvalidOperationException("读取 32 位 BGRA 像素数据失败");
+            var bmp = BitmapSource.Create(bounds.Width, bounds.Height, 96.0, 96.0, PixelFormats.Bgr32, null, pixels, stride);
+            bmp.Freeze(); return bmp;
         }
         finally
         {
-            if (memDc != IntPtr.Zero && oldBitmap != IntPtr.Zero)
-            {
-                _ = Win32Interop.SelectObject(memDc, oldBitmap);
-            }
-
-            if (hBitmap != IntPtr.Zero)
-            {
-                _ = Win32Interop.DeleteObject(hBitmap);
-            }
-
-            if (memDc != IntPtr.Zero)
-            {
-                _ = Win32Interop.DeleteDC(memDc);
-            }
-
-            if (screenDc != IntPtr.Zero)
-            {
-                _ = Win32Interop.ReleaseDC(IntPtr.Zero, screenDc);
-            }
+            if (memDc != IntPtr.Zero && oldBmp != IntPtr.Zero) _ = Win32Interop.SelectObject(memDc, oldBmp);
+            if (hBmp != IntPtr.Zero) _ = Win32Interop.DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) _ = Win32Interop.DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) _ = Win32Interop.ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
 }
 
-/// <summary>
-/// 单次截屏操作返回结果。
-/// </summary>
-public sealed record ScreenshotCaptureResult(
-    bool Cancelled,
-    bool Ok,
-    string Message,
-    string? FilePath,
-    int Width,
-    int Height,
-    bool CopiedToClipboard,
-    CaptureContextInput? Context);
+public sealed record ScreenshotCaptureResult(bool Cancelled, bool Ok, string Message, string? FilePath, int Width, int Height, bool CopiedToClipboard, CaptureContextInput? Context);
 
-/// <summary>
-/// 极速无动画截屏服务：支持当前显示器全屏、跨多屏异 DPI 框选与窗口外框剔除截取。
-/// </summary>
-public sealed class ScreenshotService
+public sealed class ScreenshotService(ControlCenterStore store, IScreenSnapshotProvider? snapshotProvider = null, WindowContextService? windowContextService = null)
 {
-    private readonly ControlCenterStore _store;
-    private readonly IScreenSnapshotProvider _snapshotProvider;
-    private readonly WindowContextService _windowContextService;
+    private readonly ControlCenterStore _store = store ?? throw new ArgumentNullException(nameof(store));
+    private readonly IScreenSnapshotProvider _provider = snapshotProvider ?? new GdiScreenSnapshotProvider();
+    private readonly WindowContextService _winCtx = windowContextService ?? new WindowContextService();
 
-    public ScreenshotService(
-        ControlCenterStore store,
-        IScreenSnapshotProvider? snapshotProvider = null,
-        WindowContextService? windowContextService = null)
-    {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _snapshotProvider = snapshotProvider ?? new GdiScreenSnapshotProvider();
-        _windowContextService = windowContextService ?? new WindowContextService();
-    }
+    private static ScreenshotCaptureResult Fail(string msg, bool cancelled = false) => new(cancelled, false, msg, null, 0, 0, false, null);
 
     public async Task<ScreenshotCaptureResult> CaptureFullscreenAsync()
     {
-        try
-        {
-            PixelRect monitorBounds = _snapshotProvider.GetActiveMonitorBounds();
-            CaptureContextInput? context = _windowContextService.CaptureForegroundContext();
-            BitmapSource bitmap = _snapshotProvider.CaptureBounds(monitorBounds);
-            return await SaveAndCopyAsync(bitmap, context);
-        }
-        catch (Exception ex)
-        {
-            return new ScreenshotCaptureResult(
-                Cancelled: false,
-                Ok: false,
-                Message: $"全屏截屏失败：{ex.Message}",
-                FilePath: null,
-                Width: 0,
-                Height: 0,
-                CopiedToClipboard: false,
-                Context: null);
-        }
+        try { return await SaveAndCopyAsync(_provider.CaptureBounds(_provider.GetActiveMonitorBounds()), _winCtx.CaptureForegroundContext()); }
+        catch (Exception ex) { return Fail($"全屏截屏失败：{ex.Message}"); }
     }
 
-    public async Task<ScreenshotCaptureResult> CaptureRegionAsync()
+    public Task<ScreenshotCaptureResult> CaptureRegionAsync() => CaptureInteractiveAsync(OverlayCaptureMode.Region, "选区");
+    public Task<ScreenshotCaptureResult> CaptureWindowAsync() => CaptureInteractiveAsync(OverlayCaptureMode.Window, "窗口");
+
+    private async Task<ScreenshotCaptureResult> CaptureInteractiveAsync(OverlayCaptureMode mode, string label)
     {
         try
         {
-            IReadOnlyList<WindowInfo> visibleWindows = _windowContextService.EnumerateVisibleWindows();
-            PixelRect virtualBounds = _snapshotProvider.GetVirtualScreenBounds();
-            BitmapSource fullSnapshot = _snapshotProvider.CaptureBounds(virtualBounds);
+            var windows = _winCtx.EnumerateVisibleWindows();
+            var virt = _provider.GetVirtualScreenBounds();
+            var full = _provider.CaptureBounds(virt);
+            var sel = ShowOverlay(mode, full, virt, mode == OverlayCaptureMode.Window ? windows : []);
+            if (sel is null) return Fail($"已取消{label}截屏", cancelled: true);
+            var cropped = CropBitmap(full, virt, sel.GlobalPhysicalBounds);
+            var win = mode == OverlayCaptureMode.Window ? sel.SelectedWindow : WindowContextService.MatchBestWindowForRegion(sel.GlobalPhysicalBounds, windows);
+            return await SaveAndCopyAsync(cropped, WindowContextService.ToCaptureContext(win));
+        }
+        catch (Exception ex) { return Fail($"{label}截屏失败：{ex.Message}"); }
+    }
 
-            OverlaySelectionResult? selection = ShowOverlayDialog(
-                OverlayCaptureMode.Region,
-                fullSnapshot,
-                virtualBounds,
-                windows: []);
-            if (selection is null)
+    public static BitmapSource CropBitmap(BitmapSource full, PixelRect virt, PixelRect target)
+    {
+        ArgumentNullException.ThrowIfNull(full);
+        if (full.PixelWidth <= 0 || full.PixelHeight <= 0) throw new ArgumentException("屏幕底图尺寸无效", nameof(full));
+        var clamped = target.ClampTo(virt);
+        if (clamped.IsEmpty) throw new ArgumentException("裁剪区域与虚拟桌面无交集", nameof(target));
+        int x = Math.Clamp(clamped.Left - virt.Left, 0, full.PixelWidth), y = Math.Clamp(clamped.Top - virt.Top, 0, full.PixelHeight);
+        int w = Math.Clamp(clamped.Right - virt.Left, 0, full.PixelWidth) - x, h = Math.Clamp(clamped.Bottom - virt.Top, 0, full.PixelHeight) - y;
+        if (w <= 0 || h <= 0) throw new ArgumentException("裁剪区域超出位图有效范围", nameof(target));
+        var cropped = new CroppedBitmap(full, new Int32Rect(x, y, w, h)); cropped.Freeze(); return cropped;
+    }
+
+    public static byte[] EncodePngBytes(BitmapSource bmp)
+    {
+        ArgumentNullException.ThrowIfNull(bmp);
+        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var ms = new MemoryStream(); enc.Save(ms); return ms.ToArray();
+    }
+
+    public static string GenerateUniqueFilePath(string dir, string baseName)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) throw new ArgumentException("保存目录不能为空", nameof(dir));
+        if (string.IsNullOrWhiteSpace(baseName)) throw new ArgumentException("文件名不能为空", nameof(baseName));
+        string cand = Path.Combine(dir, baseName);
+        if (!File.Exists(cand)) return cand;
+        string stem = Path.GetFileNameWithoutExtension(baseName), ext = Path.GetExtension(baseName);
+        for (int i = 1; ; i++) { string next = Path.Combine(dir, $"{stem}_{i}{ext}"); if (!File.Exists(next)) return next; }
+    }
+
+    public static bool CopyImageToClipboard(BitmapSource bmp, byte[] png)
+    {
+        if (bmp is null || png is null || png.Length == 0) return false;
+        bool Write()
+        {
+            for (int i = 0; i < 3; i++)
             {
-                return new ScreenshotCaptureResult(
-                    Cancelled: true,
-                    Ok: false,
-                    Message: "已取消选区截屏",
-                    FilePath: null,
-                    Width: 0,
-                    Height: 0,
-                    CopiedToClipboard: false,
-                    Context: null);
+                try { using var s = new MemoryStream(png, false); var d = new DataObject(); d.SetData(DataFormats.Bitmap, bmp, true); d.SetData("PNG", s, false); Clipboard.SetDataObject(d, true); return true; }
+                catch (COMException) when (i < 2) { Thread.Sleep(20); }
+                catch { return false; }
             }
-
-            BitmapSource cropped = CropBitmap(fullSnapshot, virtualBounds, selection.GlobalPhysicalBounds);
-            WindowInfo? matchedWindow = WindowContextService.MatchBestWindowForRegion(
-                selection.GlobalPhysicalBounds,
-                visibleWindows);
-            CaptureContextInput? context = WindowContextService.ToCaptureContext(matchedWindow);
-            return await SaveAndCopyAsync(cropped, context);
-        }
-        catch (Exception ex)
-        {
-            return new ScreenshotCaptureResult(
-                Cancelled: false,
-                Ok: false,
-                Message: $"选区截屏失败：{ex.Message}",
-                FilePath: null,
-                Width: 0,
-                Height: 0,
-                CopiedToClipboard: false,
-                Context: null);
-        }
-    }
-
-    public async Task<ScreenshotCaptureResult> CaptureWindowAsync()
-    {
-        try
-        {
-            IReadOnlyList<WindowInfo> visibleWindows = _windowContextService.EnumerateVisibleWindows();
-            PixelRect virtualBounds = _snapshotProvider.GetVirtualScreenBounds();
-            BitmapSource fullSnapshot = _snapshotProvider.CaptureBounds(virtualBounds);
-
-            OverlaySelectionResult? selection = ShowOverlayDialog(
-                OverlayCaptureMode.Window,
-                fullSnapshot,
-                virtualBounds,
-                visibleWindows);
-            if (selection is null)
-            {
-                return new ScreenshotCaptureResult(
-                    Cancelled: true,
-                    Ok: false,
-                    Message: "已取消窗口截屏",
-                    FilePath: null,
-                    Width: 0,
-                    Height: 0,
-                    CopiedToClipboard: false,
-                    Context: null);
-            }
-
-            BitmapSource cropped = CropBitmap(fullSnapshot, virtualBounds, selection.GlobalPhysicalBounds);
-            CaptureContextInput? context = WindowContextService.ToCaptureContext(selection.SelectedWindow);
-            return await SaveAndCopyAsync(cropped, context);
-        }
-        catch (Exception ex)
-        {
-            return new ScreenshotCaptureResult(
-                Cancelled: false,
-                Ok: false,
-                Message: $"窗口截屏失败：{ex.Message}",
-                FilePath: null,
-                Width: 0,
-                Height: 0,
-                CopiedToClipboard: false,
-                Context: null);
-        }
-    }
-
-    /// <summary>
-    /// 按全局物理像素坐标从全虚拟屏底图中裁剪子图，完整支持负坐标副屏并自动钳制边界。
-    /// </summary>
-    public static BitmapSource CropBitmap(
-        BitmapSource fullSnapshot,
-        PixelRect virtualBounds,
-        PixelRect targetPhysicalBounds)
-    {
-        ArgumentNullException.ThrowIfNull(fullSnapshot);
-        if (fullSnapshot.PixelWidth <= 0 || fullSnapshot.PixelHeight <= 0)
-        {
-            throw new ArgumentException("屏幕底图尺寸无效", nameof(fullSnapshot));
-        }
-
-        PixelRect clamped = targetPhysicalBounds.ClampTo(virtualBounds);
-        if (clamped.IsEmpty)
-        {
-            throw new ArgumentException("裁剪区域与虚拟桌面无交集", nameof(targetPhysicalBounds));
-        }
-
-        int relX = Math.Clamp(clamped.Left - virtualBounds.Left, 0, fullSnapshot.PixelWidth);
-        int relY = Math.Clamp(clamped.Top - virtualBounds.Top, 0, fullSnapshot.PixelHeight);
-        int maxRight = Math.Clamp(clamped.Right - virtualBounds.Left, 0, fullSnapshot.PixelWidth);
-        int maxBottom = Math.Clamp(clamped.Bottom - virtualBounds.Top, 0, fullSnapshot.PixelHeight);
-
-        int cropWidth = maxRight - relX;
-        int cropHeight = maxBottom - relY;
-        if (cropWidth <= 0 || cropHeight <= 0)
-        {
-            throw new ArgumentException("裁剪区域超出位图有效范围", nameof(targetPhysicalBounds));
-        }
-
-        var cropped = new CroppedBitmap(fullSnapshot, new Int32Rect(relX, relY, cropWidth, cropHeight));
-        cropped.Freeze();
-        return cropped;
-    }
-
-    /// <summary>
-    /// 将位图编码为无损 PNG 字节数组。
-    /// </summary>
-    public static byte[] EncodePngBytes(BitmapSource bitmap)
-    {
-        ArgumentNullException.ThrowIfNull(bitmap);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var ms = new MemoryStream();
-        encoder.Save(ms);
-        return ms.ToArray();
-    }
-
-    /// <summary>
-    /// 生成目录内防覆盖唯一文件路径（若重名自动依次追加 _1, _2...）。
-    /// </summary>
-    public static string GenerateUniqueFilePath(string directory, string baseFileName)
-    {
-        if (string.IsNullOrWhiteSpace(directory))
-        {
-            throw new ArgumentException("保存目录不能为空", nameof(directory));
-        }
-
-        if (string.IsNullOrWhiteSpace(baseFileName))
-        {
-            throw new ArgumentException("文件名不能为空", nameof(baseFileName));
-        }
-
-        string candidate = Path.Combine(directory, baseFileName);
-        if (!File.Exists(candidate))
-        {
-            return candidate;
-        }
-
-        string stem = Path.GetFileNameWithoutExtension(baseFileName);
-        string ext = Path.GetExtension(baseFileName);
-        int index = 1;
-        while (true)
-        {
-            string numbered = Path.Combine(directory, $"{stem}_{index}{ext}");
-            if (!File.Exists(numbered))
-            {
-                return numbered;
-            }
-            index++;
-        }
-    }
-
-    /// <summary>
-    /// 将位图同时以 BitmapSource 与 PNG 流写入剪贴板（在 STA UI 线程安全执行，失败不阻断落盘）。
-    /// </summary>
-    public static bool CopyImageToClipboard(BitmapSource bitmap, byte[] pngBytes)
-    {
-        if (bitmap is null || pngBytes is null || pngBytes.Length == 0)
-        {
             return false;
         }
-
-        bool WriteClipboard()
-        {
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                try
-                {
-                    using var pngStream = new MemoryStream(pngBytes, writable: false);
-                    var dataObject = new DataObject();
-                    dataObject.SetData(DataFormats.Bitmap, bitmap, autoConvert: true);
-                    dataObject.SetData("PNG", pngStream, autoConvert: false);
-                    Clipboard.SetDataObject(dataObject, copy: true);
-                    return true;
-                }
-                catch (COMException) when (attempt < 2)
-                {
-                    Thread.Sleep(20);
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            return false;
-        }
-
-        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
-        {
-            return WriteClipboard();
-        }
-
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.HasShutdownStarted)
-        {
-            return false;
-        }
-
-        return dispatcher.Invoke(WriteClipboard);
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) return Write();
+        var disp = Application.Current?.Dispatcher;
+        return disp is not null && !disp.HasShutdownStarted && disp.Invoke(Write);
     }
 
-    private async Task<ScreenshotCaptureResult> SaveAndCopyAsync(BitmapSource bitmap, CaptureContextInput? context)
+    private async Task<ScreenshotCaptureResult> SaveAndCopyAsync(BitmapSource bmp, CaptureContextInput? ctx)
     {
-        string targetDir = ResolveScreenshotDirectory(_store.Config.ScreenshotDir);
-        Directory.CreateDirectory(targetDir);
-
-        string baseName = $"截屏_{DateTime.Now:yyyyMMdd_HHmmss}.png";
-        string outputPath = GenerateUniqueFilePath(targetDir, baseName);
-        byte[] pngBytes = EncodePngBytes(bitmap);
-        await File.WriteAllBytesAsync(outputPath, pngBytes);
-
-        bool copied = false;
-        if (_store.Config.AutoCopyScreenshot)
-        {
-            copied = CopyImageToClipboard(bitmap, pngBytes);
-        }
-
-        return new ScreenshotCaptureResult(
-            Cancelled: false,
-            Ok: true,
-            Message: copied ? "截屏已保存并复制到剪贴板" : "截屏已保存",
-            FilePath: outputPath,
-            Width: bitmap.PixelWidth,
-            Height: bitmap.PixelHeight,
-            CopiedToClipboard: copied,
-            Context: context);
+        string dir = ResolveDir(_store.Config.ScreenshotDir); Directory.CreateDirectory(dir);
+        string path = GenerateUniqueFilePath(dir, $"截屏_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        byte[] png = EncodePngBytes(bmp);
+        await File.WriteAllBytesAsync(path, png);
+        bool copied = _store.Config.AutoCopyScreenshot && CopyImageToClipboard(bmp, png);
+        return new(false, true, copied ? "截屏已保存并复制到剪贴板" : "截屏已保存", path, bmp.PixelWidth, bmp.PixelHeight, copied, ctx);
     }
 
-    private static OverlaySelectionResult? ShowOverlayDialog(
-        OverlayCaptureMode mode,
-        BitmapSource fullSnapshot,
-        PixelRect virtualBounds,
-        IReadOnlyList<WindowInfo> windows)
+    private static OverlaySelectionResult? ShowOverlay(OverlayCaptureMode mode, BitmapSource full, PixelRect virt, IReadOnlyList<WindowInfo> wins)
     {
-        OverlaySelectionResult? Show()
-        {
-            var overlay = new RegionOverlayWindow(mode, fullSnapshot, virtualBounds, windows);
-            bool? confirmed = overlay.ShowDialog();
-            return confirmed == true ? overlay.Result : null;
-        }
-
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.CheckAccess())
-        {
-            return Show();
-        }
-
-        return dispatcher.Invoke(Show);
+        OverlaySelectionResult? Show() { var ov = new RegionOverlayWindow(mode, full, virt, wins); return ov.ShowDialog() == true ? ov.Result : null; }
+        var disp = Application.Current?.Dispatcher;
+        return disp is null || disp.CheckAccess() ? Show() : disp.Invoke(Show);
     }
 
-    private static string ResolveScreenshotDirectory(string? configuredDir)
+    private static string ResolveDir(string? cfg)
     {
-        if (!string.IsNullOrWhiteSpace(configuredDir))
+        if (!string.IsNullOrWhiteSpace(cfg))
         {
-            string expanded = Environment.ExpandEnvironmentVariables(configuredDir.Trim());
-            if (expanded.StartsWith("~/", StringComparison.Ordinal) || expanded.StartsWith("~\\", StringComparison.Ordinal))
-            {
-                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                expanded = Path.Combine(home, expanded[2..]);
-            }
-            return expanded;
+            string exp = Environment.ExpandEnvironmentVariables(cfg.Trim());
+            return exp.StartsWith("~/") || exp.StartsWith("~\\") ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), exp[2..]) : exp;
         }
-
-        string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        if (string.IsNullOrWhiteSpace(pictures))
-        {
-            pictures = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        }
-        return Path.Combine(pictures, "ControlForge");
+        string pic = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        return Path.Combine(string.IsNullOrWhiteSpace(pic) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : pic, "ControlForge");
     }
 }

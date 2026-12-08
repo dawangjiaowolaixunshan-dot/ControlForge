@@ -9,63 +9,29 @@ using ControlForge.App.Services;
 
 namespace ControlForge.App.Views;
 
-/// <summary>
-/// 蒙版交互模式：自由框选或悬停窗口截取。
-/// </summary>
-public enum OverlayCaptureMode
-{
-    Region = 0,
-    Window = 1
-}
+public enum OverlayCaptureMode { Region = 0, Window = 1 }
+public sealed record OverlaySelectionResult(PixelRect GlobalPhysicalBounds, WindowInfo? SelectedWindow);
 
-/// <summary>
-/// 蒙版交互结果（物理像素坐标与可选命中窗口）。
-/// </summary>
-public sealed record OverlaySelectionResult(
-    PixelRect GlobalPhysicalBounds,
-    WindowInfo? SelectedWindow);
-
-/// <summary>
-/// 多屏异 DPI 透明框选与窗口高亮蒙版窗口：
-/// 在 SourceInitialized 阶段通过 SetWindowPos 按物理像素铺满全虚拟桌面，
-/// 并以 PointToScreen / PointFromScreen 实现跨 100%+150% 异 DPI 无偏对齐。
-/// </summary>
+/// <summary>多屏异 DPI 透明框选与窗口高亮蒙版窗口。</summary>
 public partial class RegionOverlayWindow : Window
 {
     private const int MinSelectionPixels = 8;
-
     private readonly OverlayCaptureMode _mode;
-    private readonly BitmapSource _fullSnapshot;
     private readonly PixelRect _virtualBounds;
     private readonly IReadOnlyList<WindowInfo> _windows;
     private readonly string _regionIdlePrompt;
-
     private HwndSource? _hwndSource;
-    private bool _isDragging;
-    private bool _isClosing;
-    private int _dragStartPhysX;
-    private int _dragStartPhysY;
-    private PixelRect _currentRegionPhys;
+    private bool _isDragging, _isClosing;
+    private int _dragStartX, _dragStartY;
     private WindowInfo? _hoveredWindow;
 
-    public RegionOverlayWindow(
-        OverlayCaptureMode mode,
-        BitmapSource fullSnapshot,
-        PixelRect virtualBounds,
-        IReadOnlyList<WindowInfo>? windows = null,
-        string? regionIdlePrompt = null)
+    public RegionOverlayWindow(OverlayCaptureMode mode, BitmapSource fullSnapshot, PixelRect virtualBounds, IReadOnlyList<WindowInfo>? windows = null, string? regionIdlePrompt = null)
     {
-        _mode = mode;
-        _fullSnapshot = fullSnapshot ?? throw new ArgumentNullException(nameof(fullSnapshot));
-        _virtualBounds = virtualBounds;
-        _windows = windows ?? [];
-        _regionIdlePrompt = string.IsNullOrWhiteSpace(regionIdlePrompt)
-            ? "拖拽框选截图区域 · Esc 或右键取消"
-            : regionIdlePrompt;
-
+        ArgumentNullException.ThrowIfNull(fullSnapshot);
+        _mode = mode; _virtualBounds = virtualBounds; _windows = windows ?? [];
+        _regionIdlePrompt = string.IsNullOrWhiteSpace(regionIdlePrompt) ? "拖拽框选截图区域 · Esc 或右键取消" : regionIdlePrompt;
         InitializeComponent();
-
-        SnapshotImage.Source = _fullSnapshot;
+        SnapshotImage.Source = fullSnapshot;
         Cursor = _mode == OverlayCaptureMode.Window ? Cursors.Hand : Cursors.Cross;
     }
 
@@ -74,409 +40,155 @@ public partial class RegionOverlayWindow : Window
     private void OnWindowSourceInitialized(object? sender, EventArgs e)
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-        {
-            _hwndSource = HwndSource.FromHwnd(hwnd);
-            _hwndSource?.AddHook(WndProc);
-            ApplyVirtualDesktopWindowBounds(hwnd);
-        }
+        if (hwnd == IntPtr.Zero) return;
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(WndProc);
+        ApplyVirtualDesktopBounds(hwnd);
     }
 
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-        {
-            ApplyVirtualDesktopWindowBounds(hwnd);
-        }
-
-        Activate();
-        Focus();
-
+        if (hwnd != IntPtr.Zero) ApplyVirtualDesktopBounds(hwnd);
+        Activate(); Focus();
         UpdateFullDimMask(null);
-
-        if (Win32Interop.GetCursorPos(out Win32Interop.POINT pt))
+        if (Win32Interop.GetCursorPos(out var pt))
         {
-            (int physX, int physY) = ClampPhysicalPoint(pt.X, pt.Y);
-            if (_mode == OverlayCaptureMode.Window)
-            {
-                UpdateHoveredWindowAtPhysicalPoint(physX, physY);
-            }
-            else
-            {
-                UpdateRegionIdleVisual(physX, physY);
-            }
+            (int px, int py) = ClampPhysical(pt.X, pt.Y);
+            if (_mode == OverlayCaptureMode.Window) UpdateHoveredWindow(px, py); else UpdateRegionIdleVisual(px, py);
         }
     }
 
-    private void OnWindowClosed(object? sender, EventArgs e)
-    {
-        _isClosing = true;
-        if (_hwndSource is not null)
-        {
-            _hwndSource.RemoveHook(WndProc);
-            _hwndSource = null;
-        }
-    }
+    private void OnWindowClosed(object? sender, EventArgs e) { _isClosing = true; _hwndSource?.RemoveHook(WndProc); _hwndSource = null; }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        // 阻止 WPF 在跨异 DPI 显示器时按单屏 DPI 缩放重写已铺满全虚拟屏的物理窗口矩形
-        if (msg == Win32Interop.WM_DPICHANGED)
-        {
-            handled = true;
-            return IntPtr.Zero;
-        }
-
+        if (msg == Win32Interop.WM_DPICHANGED) { handled = true; return IntPtr.Zero; }
         return IntPtr.Zero;
     }
 
-    private void ApplyVirtualDesktopWindowBounds(IntPtr hwnd)
+    private void ApplyVirtualDesktopBounds(IntPtr hwnd)
     {
-        if (_virtualBounds.IsEmpty)
-        {
-            return;
-        }
-
-        Win32Interop.SetWindowPos(
-            hwnd,
-            Win32Interop.HWND_TOPMOST,
-            _virtualBounds.Left,
-            _virtualBounds.Top,
-            _virtualBounds.Width,
-            _virtualBounds.Height,
-            Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
+        if (!_virtualBounds.IsEmpty)
+            Win32Interop.SetWindowPos(hwnd, Win32Interop.HWND_TOPMOST, _virtualBounds.Left, _virtualBounds.Top, _virtualBounds.Width, _virtualBounds.Height, Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
     }
 
-    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape)
-        {
-            e.Handled = true;
-            CancelSelection();
-        }
-    }
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; Finish(null); } }
 
     private void OnOverlayMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (_isClosing)
-        {
-            return;
-        }
-
-        (int physX, int physY) = PointToGlobalPhysical(e.GetPosition(RootGrid));
-
+        if (_isClosing) return;
+        (int px, int py) = PointToGlobalPhysical(e.GetPosition(RootGrid));
         if (_mode == OverlayCaptureMode.Window)
         {
-            UpdateHoveredWindowAtPhysicalPoint(physX, physY);
-            if (_hoveredWindow is null)
-            {
-                CancelSelection();
-                return;
-            }
-
+            UpdateHoveredWindow(px, py);
+            if (_hoveredWindow is null) { Finish(null); return; }
             PixelRect clamped = _hoveredWindow.Bounds.ClampTo(_virtualBounds);
-            if (clamped.Width < MinSelectionPixels || clamped.Height < MinSelectionPixels)
-            {
-                CancelSelection();
-                return;
-            }
-
-            ConfirmSelection(new OverlaySelectionResult(clamped, _hoveredWindow));
+            Finish(clamped.Width >= MinSelectionPixels && clamped.Height >= MinSelectionPixels ? new(clamped, _hoveredWindow) : null);
             return;
         }
-
-        _isDragging = true;
-        _dragStartPhysX = physX;
-        _dragStartPhysY = physY;
-        _currentRegionPhys = new PixelRect(physX, physY, 0, 0);
+        _isDragging = true; _dragStartX = px; _dragStartY = py;
         RootGrid.CaptureMouse();
-        UpdateRegionDraggingVisual(_currentRegionPhys);
+        UpdateRegionDraggingVisual(new PixelRect(px, py, 0, 0));
     }
 
     private void OnOverlayMouseMove(object sender, MouseEventArgs e)
     {
-        if (_isClosing)
-        {
-            return;
-        }
-
-        (int physX, int physY) = PointToGlobalPhysical(e.GetPosition(RootGrid));
-
-        if (_mode == OverlayCaptureMode.Window)
-        {
-            UpdateHoveredWindowAtPhysicalPoint(physX, physY);
-            return;
-        }
-
+        if (_isClosing) return;
+        (int px, int py) = PointToGlobalPhysical(e.GetPosition(RootGrid));
+        if (_mode == OverlayCaptureMode.Window) { UpdateHoveredWindow(px, py); return; }
         if (_isDragging)
-        {
-            int left = Math.Min(_dragStartPhysX, physX);
-            int top = Math.Min(_dragStartPhysY, physY);
-            int right = Math.Max(_dragStartPhysX, physX);
-            int bottom = Math.Max(_dragStartPhysY, physY);
-            _currentRegionPhys = PixelRect.FromEdges(left, top, right, bottom).ClampTo(_virtualBounds);
-            UpdateRegionDraggingVisual(_currentRegionPhys);
-        }
-        else
-        {
-            UpdateRegionIdleVisual(physX, physY);
-        }
+            UpdateRegionDraggingVisual(PixelRect.FromEdges(Math.Min(_dragStartX, px), Math.Min(_dragStartY, py), Math.Max(_dragStartX, px), Math.Max(_dragStartY, py)).ClampTo(_virtualBounds));
+        else UpdateRegionIdleVisual(px, py);
     }
 
     private void OnOverlayMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_isClosing || _mode != OverlayCaptureMode.Region || !_isDragging)
-        {
-            return;
-        }
-
+        if (_isClosing || _mode != OverlayCaptureMode.Region || !_isDragging) return;
         _isDragging = false;
-        if (RootGrid.IsMouseCaptured)
-        {
-            RootGrid.ReleaseMouseCapture();
-        }
-
-        (int physX, int physY) = PointToGlobalPhysical(e.GetPosition(RootGrid));
-        int left = Math.Min(_dragStartPhysX, physX);
-        int top = Math.Min(_dragStartPhysY, physY);
-        int right = Math.Max(_dragStartPhysX, physX);
-        int bottom = Math.Max(_dragStartPhysY, physY);
-        PixelRect selected = PixelRect.FromEdges(left, top, right, bottom).ClampTo(_virtualBounds);
-
-        if (selected.Width < MinSelectionPixels || selected.Height < MinSelectionPixels)
-        {
-            CancelSelection();
-            return;
-        }
-
-        ConfirmSelection(new OverlaySelectionResult(selected, null));
+        if (RootGrid.IsMouseCaptured) RootGrid.ReleaseMouseCapture();
+        (int px, int py) = PointToGlobalPhysical(e.GetPosition(RootGrid));
+        PixelRect sel = PixelRect.FromEdges(Math.Min(_dragStartX, px), Math.Min(_dragStartY, py), Math.Max(_dragStartX, px), Math.Max(_dragStartY, py)).ClampTo(_virtualBounds);
+        Finish(sel.Width >= MinSelectionPixels && sel.Height >= MinSelectionPixels ? new(sel, null) : null);
     }
 
-    private void OnOverlayMouseRightButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        e.Handled = true;
-        CancelSelection();
-    }
+    private void OnOverlayMouseRightButtonUp(object sender, MouseButtonEventArgs e) { e.Handled = true; Finish(null); }
 
-    private void UpdateHoveredWindowAtPhysicalPoint(int physX, int physY)
+    private void UpdateHoveredWindow(int px, int py)
     {
-        _hoveredWindow = WindowContextService.HitTestWindowAtPoint(physX, physY, _windows);
-        if (_hoveredWindow is null)
-        {
-            UpdateFullDimMask(null);
-            SelectionBorder.Visibility = Visibility.Collapsed;
-            ShowBadgeNearPhysicalPoint(physX, physY, "移动鼠标悬停到窗口上单击截屏 · Esc 或右键取消");
-            return;
-        }
-
+        _hoveredWindow = WindowContextService.HitTestWindowAtPoint(px, py, _windows);
+        if (_hoveredWindow is null) { UpdateFullDimMask(null); SelectionBorder.Visibility = Visibility.Collapsed; PlaceBadge(RootGrid.PointFromScreen(new Point(px, py)), "移动鼠标悬停到窗口上单击截屏 · Esc 或右键取消", nearCursor: true); return; }
         PixelRect clamped = _hoveredWindow.Bounds.ClampTo(_virtualBounds);
-        if (clamped.IsEmpty)
-        {
-            UpdateFullDimMask(null);
-            SelectionBorder.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        Rect wpfRect = GlobalPhysicalRectToLocalWpfRect(clamped);
-        UpdateFullDimMask(wpfRect);
-        PositionSelectionBorder(wpfRect);
-
-        string app = string.IsNullOrWhiteSpace(_hoveredWindow.ProcessName)
-            ? "窗口"
-            : _hoveredWindow.ProcessName;
-        string title = string.IsNullOrWhiteSpace(_hoveredWindow.WindowTitle)
-            ? string.Empty
-            : $" · {Truncate(_hoveredWindow.WindowTitle, 28)}";
-        string label = $"{app}{title} ({clamped.Width} × {clamped.Height})";
-        ShowBadgeForSelectionRect(wpfRect, label);
+        if (clamped.IsEmpty) { UpdateFullDimMask(null); SelectionBorder.Visibility = Visibility.Collapsed; return; }
+        Rect wpfRect = GlobalPhysicalToLocalWpf(clamped);
+        UpdateFullDimMask(wpfRect); PositionSelectionBorder(wpfRect);
+        string app = string.IsNullOrWhiteSpace(_hoveredWindow.ProcessName) ? "窗口" : _hoveredWindow.ProcessName;
+        string title = string.IsNullOrWhiteSpace(_hoveredWindow.WindowTitle) ? string.Empty : $" · {(_hoveredWindow.WindowTitle.Length <= 28 ? _hoveredWindow.WindowTitle : _hoveredWindow.WindowTitle[..28] + "…")}";
+        PlaceBadge(wpfRect.TopLeft, $"{app}{title} ({clamped.Width} × {clamped.Height})", nearCursor: false);
     }
 
-    private void UpdateRegionIdleVisual(int physX, int physY)
+    private void UpdateRegionIdleVisual(int px, int py)
     {
-        UpdateFullDimMask(null);
-        SelectionBorder.Visibility = Visibility.Collapsed;
-
-        Point localPt = RootGrid.PointFromScreen(new Point(physX, physY));
-        double totalW = RootGrid.ActualWidth;
-        double totalH = RootGrid.ActualHeight;
-        if (totalW > 0 && totalH > 0)
+        UpdateFullDimMask(null); SelectionBorder.Visibility = Visibility.Collapsed;
+        Point local = RootGrid.PointFromScreen(new Point(px, py));
+        double w = RootGrid.ActualWidth, h = RootGrid.ActualHeight;
+        if (w > 0 && h > 0)
         {
-            CrosshairH.X1 = 0;
-            CrosshairH.X2 = totalW;
-            CrosshairH.Y1 = localPt.Y;
-            CrosshairH.Y2 = localPt.Y;
-            CrosshairH.Visibility = Visibility.Visible;
-
-            CrosshairV.X1 = localPt.X;
-            CrosshairV.X2 = localPt.X;
-            CrosshairV.Y1 = 0;
-            CrosshairV.Y2 = totalH;
-            CrosshairV.Visibility = Visibility.Visible;
+            CrosshairH.X1 = 0; CrosshairH.X2 = w; CrosshairH.Y1 = CrosshairH.Y2 = local.Y; CrosshairH.Visibility = Visibility.Visible;
+            CrosshairV.Y1 = 0; CrosshairV.Y2 = h; CrosshairV.X1 = CrosshairV.X2 = local.X; CrosshairV.Visibility = Visibility.Visible;
         }
-
-        ShowBadgeNearPhysicalPoint(physX, physY, _regionIdlePrompt);
+        PlaceBadge(local, _regionIdlePrompt, nearCursor: true);
     }
 
     private void UpdateRegionDraggingVisual(PixelRect physRect)
     {
-        CrosshairH.Visibility = Visibility.Collapsed;
-        CrosshairV.Visibility = Visibility.Collapsed;
-
-        if (physRect.IsEmpty)
-        {
-            UpdateFullDimMask(null);
-            SelectionBorder.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        Rect wpfRect = GlobalPhysicalRectToLocalWpfRect(physRect);
-        UpdateFullDimMask(wpfRect);
-        PositionSelectionBorder(wpfRect);
-        ShowBadgeForSelectionRect(wpfRect, $"{physRect.Width} × {physRect.Height} px");
+        CrosshairH.Visibility = CrosshairV.Visibility = Visibility.Collapsed;
+        if (physRect.IsEmpty) { UpdateFullDimMask(null); SelectionBorder.Visibility = Visibility.Collapsed; return; }
+        Rect wpfRect = GlobalPhysicalToLocalWpf(physRect);
+        UpdateFullDimMask(wpfRect); PositionSelectionBorder(wpfRect);
+        PlaceBadge(wpfRect.TopLeft, $"{physRect.Width} × {physRect.Height} px", nearCursor: false);
     }
 
-    private void UpdateFullDimMask(Rect? highlightWpfRect)
+    private void UpdateFullDimMask(Rect? hole)
     {
-        double w = RootGrid.ActualWidth;
-        double h = RootGrid.ActualHeight;
-        if (w <= 0 || h <= 0)
-        {
-            return;
-        }
-
-        var fullGeom = new RectangleGeometry(new Rect(0, 0, w, h));
-        if (highlightWpfRect is Rect hole && hole.Width > 0 && hole.Height > 0)
-        {
-            var holeGeom = new RectangleGeometry(hole);
-            DimOverlayPath.Data = new CombinedGeometry(GeometryCombineMode.Exclude, fullGeom, holeGeom);
-        }
-        else
-        {
-            DimOverlayPath.Data = fullGeom;
-        }
+        double w = RootGrid.ActualWidth, h = RootGrid.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+        var full = new RectangleGeometry(new Rect(0, 0, w, h));
+        DimOverlayPath.Data = hole is Rect r && r.Width > 0 && r.Height > 0 ? new CombinedGeometry(GeometryCombineMode.Exclude, full, new RectangleGeometry(r)) : full;
     }
 
-    private void PositionSelectionBorder(Rect wpfRect)
+    private void PositionSelectionBorder(Rect r)
     {
-        Canvas.SetLeft(SelectionBorder, wpfRect.Left);
-        Canvas.SetTop(SelectionBorder, wpfRect.Top);
-        SelectionBorder.Width = Math.Max(1, wpfRect.Width);
-        SelectionBorder.Height = Math.Max(1, wpfRect.Height);
+        Canvas.SetLeft(SelectionBorder, r.Left); Canvas.SetTop(SelectionBorder, r.Top);
+        SelectionBorder.Width = Math.Max(1, r.Width); SelectionBorder.Height = Math.Max(1, r.Height);
         SelectionBorder.Visibility = Visibility.Visible;
     }
 
-    private void ShowBadgeForSelectionRect(Rect wpfRect, string text)
+    private void PlaceBadge(Point anchor, string text, bool nearCursor)
     {
-        InfoBadgeText.Text = text;
-        InfoBadge.Visibility = Visibility.Visible;
+        InfoBadgeText.Text = text; InfoBadge.Visibility = Visibility.Visible;
         InfoBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-
-        double badgeW = InfoBadge.DesiredSize.Width;
-        double badgeH = InfoBadge.DesiredSize.Height;
-        double maxW = Math.Max(8, RootGrid.ActualWidth - badgeW - 8);
-        double maxH = Math.Max(8, RootGrid.ActualHeight - badgeH - 8);
-
-        double left = Math.Clamp(wpfRect.Left, 8, maxW);
-        double top = wpfRect.Top - badgeH - 8;
-        if (top < 8)
-        {
-            top = Math.Clamp(wpfRect.Top + 8, 8, maxH);
-        }
-
-        Canvas.SetLeft(InfoBadge, left);
-        Canvas.SetTop(InfoBadge, top);
+        double bw = InfoBadge.DesiredSize.Width, bh = InfoBadge.DesiredSize.Height;
+        double maxW = Math.Max(8, RootGrid.ActualWidth - bw - 8), maxH = Math.Max(8, RootGrid.ActualHeight - bh - 8);
+        double left = Math.Clamp(nearCursor ? anchor.X + 14 : anchor.X, 8, maxW);
+        double top = nearCursor ? Math.Clamp(anchor.Y + 14, 8, maxH) : (anchor.Y - bh - 8 >= 8 ? anchor.Y - bh - 8 : Math.Clamp(anchor.Y + 8, 8, maxH));
+        Canvas.SetLeft(InfoBadge, left); Canvas.SetTop(InfoBadge, top);
     }
 
-    private void ShowBadgeNearPhysicalPoint(int physX, int physY, string text)
+    private (int, int) PointToGlobalPhysical(Point p) { Point s = RootGrid.PointToScreen(p); return ClampPhysical((int)Math.Round(s.X), (int)Math.Round(s.Y)); }
+    private (int, int) ClampPhysical(int x, int y) => _virtualBounds.IsEmpty ? (x, y) : (Math.Clamp(x, _virtualBounds.Left, _virtualBounds.Right), Math.Clamp(y, _virtualBounds.Top, _virtualBounds.Bottom));
+
+    private Rect GlobalPhysicalToLocalWpf(PixelRect r)
     {
-        InfoBadgeText.Text = text;
-        InfoBadge.Visibility = Visibility.Visible;
-        InfoBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-
-        Point localPt = RootGrid.PointFromScreen(new Point(physX, physY));
-        double badgeW = InfoBadge.DesiredSize.Width;
-        double badgeH = InfoBadge.DesiredSize.Height;
-        double maxW = Math.Max(8, RootGrid.ActualWidth - badgeW - 8);
-        double maxH = Math.Max(8, RootGrid.ActualHeight - badgeH - 8);
-
-        double left = Math.Clamp(localPt.X + 14, 8, maxW);
-        double top = Math.Clamp(localPt.Y + 14, 8, maxH);
-
-        Canvas.SetLeft(InfoBadge, left);
-        Canvas.SetTop(InfoBadge, top);
+        Point tl = RootGrid.PointFromScreen(new Point(r.Left, r.Top)), br = RootGrid.PointFromScreen(new Point(r.Right, r.Bottom));
+        return new Rect(Math.Min(tl.X, br.X), Math.Min(tl.Y, br.Y), Math.Max(0, Math.Abs(br.X - tl.X)), Math.Max(0, Math.Abs(br.Y - tl.Y)));
     }
 
-    private (int PhysX, int PhysY) PointToGlobalPhysical(Point wpfPoint)
+    private void Finish(OverlaySelectionResult? result)
     {
-        Point screenPt = RootGrid.PointToScreen(wpfPoint);
-        return ClampPhysicalPoint((int)Math.Round(screenPt.X), (int)Math.Round(screenPt.Y));
-    }
-
-    private (int PhysX, int PhysY) ClampPhysicalPoint(int physX, int physY)
-    {
-        if (_virtualBounds.IsEmpty)
-        {
-            return (physX, physY);
-        }
-
-        int clampedX = Math.Clamp(physX, _virtualBounds.Left, _virtualBounds.Right);
-        int clampedY = Math.Clamp(physY, _virtualBounds.Top, _virtualBounds.Bottom);
-        return (clampedX, clampedY);
-    }
-
-    private Rect GlobalPhysicalRectToLocalWpfRect(PixelRect physRect)
-    {
-        Point topLeft = RootGrid.PointFromScreen(new Point(physRect.Left, physRect.Top));
-        Point bottomRight = RootGrid.PointFromScreen(new Point(physRect.Right, physRect.Bottom));
-
-        double x = Math.Min(topLeft.X, bottomRight.X);
-        double y = Math.Min(topLeft.Y, bottomRight.Y);
-        double w = Math.Max(0, Math.Abs(bottomRight.X - topLeft.X));
-        double h = Math.Max(0, Math.Abs(bottomRight.Y - topLeft.Y));
-        return new Rect(x, y, w, h);
-    }
-
-    private void ConfirmSelection(OverlaySelectionResult result)
-    {
-        if (_isClosing)
-        {
-            return;
-        }
-
-        _isClosing = true;
-        _isDragging = false;
-        if (RootGrid.IsMouseCaptured)
-        {
-            RootGrid.ReleaseMouseCapture();
-        }
-
-        Result = result;
-        DialogResult = true;
-        Close();
-    }
-
-    private void CancelSelection()
-    {
-        if (_isClosing)
-        {
-            return;
-        }
-
-        _isClosing = true;
-        _isDragging = false;
-        if (RootGrid.IsMouseCaptured)
-        {
-            RootGrid.ReleaseMouseCapture();
-        }
-
-        Result = null;
-        DialogResult = false;
-        Close();
-    }
-
-    private static string Truncate(string text, int maxLength)
-    {
-        return text.Length <= maxLength ? text : text[..maxLength] + "…";
+        if (_isClosing) return;
+        _isClosing = true; _isDragging = false;
+        if (RootGrid.IsMouseCaptured) RootGrid.ReleaseMouseCapture();
+        Result = result; DialogResult = result is not null; Close();
     }
 }
