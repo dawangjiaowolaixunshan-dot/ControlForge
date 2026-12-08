@@ -296,7 +296,7 @@ struct ControlPanelView: View {
                 rowBtn(inBasket ? "tray.and.arrow.down.fill" : "tray.and.arrow.down", inBasket ? "移出素材篮" : "加入素材篮", tint: inBasket ? .purple : .secondary) {
                     store.toggleBasketItem(from: item)
                 }
-                rowBtn("folder", "在访达定位") { SystemHardware.revealInFinder(path: item.path) }
+                rowBtn("folder", "在访达定位") { store.revealFile(path: item.path) }
                 Menu {
                     Button("用系统默认程序打开") { SystemHardware.openFile(path: item.path) }
                     Button("重新离线识别命名") { store.reanalyzeHistoryItem(item) }

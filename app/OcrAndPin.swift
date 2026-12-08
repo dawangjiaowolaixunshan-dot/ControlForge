@@ -11,6 +11,12 @@ enum OfflineOCR {
                 DispatchQueue.main.async { completion(.failure(NSError(domain: "ControlForge.OCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取截图图像"]))) }
                 return
             }
+            recognizeText(cgImage: cg, completion: completion)
+        }
+    }
+
+    static func recognizeText(cgImage cg: CGImage, completion: @escaping (Result<String, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
             let req = VNRecognizeTextRequest { r, err in
                 if let err { DispatchQueue.main.async { completion(.failure(err)) }; return }
                 let sorted = ((r.results as? [VNRecognizedTextObservation]) ?? []).sorted { a, b in
@@ -33,13 +39,13 @@ final class PinnedImageManager {
     var activeCount: Int { windows.count }
 
     @discardableResult
-    func pinImage(at path: String, onFeedback: ((String, ToastKind) -> Void)? = nil) -> Bool {
+    func pinImage(at path: String, resolvePath: ((String) -> String)? = nil, onFeedback: ((String, ToastKind) -> Void)? = nil) -> Bool {
         guard let image = NSImage(contentsOfFile: path) else { return false }
-        return pin(image: image, sourcePath: path, onFeedback: onFeedback)
+        return pin(image: image, sourcePath: path, resolvePath: resolvePath, onFeedback: onFeedback)
     }
 
     @discardableResult
-    func pin(image: NSImage, sourcePath: String?, onFeedback: ((String, ToastKind) -> Void)? = nil) -> Bool {
+    func pin(image: NSImage, sourcePath: String?, resolvePath: ((String) -> String)? = nil, onFeedback: ((String, ToastKind) -> Void)? = nil) -> Bool {
         let id = UUID()
         let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let raw = image.size.width > 0 && image.size.height > 0 ? image.size : NSSize(width: 480, height: 320)
@@ -48,7 +54,7 @@ final class PinnedImageManager {
         let off = CGFloat(windows.count % 6) * 24
         let origin = NSPoint(x: round(visible.midX - size.width / 2 + off), y: round(visible.midY - size.height / 2 - off))
 
-        let win = PinnedImageWindow(id: id, image: image, sourcePath: sourcePath, frame: NSRect(origin: origin, size: size),
+        let win = PinnedImageWindow(id: id, image: image, sourcePath: sourcePath, resolvePath: resolvePath, frame: NSRect(origin: origin, size: size),
                                     onCloseOne: { [weak self] in self?.close(id: $0) },
                                     onCloseAll: { [weak self] in self?.closeAll() },
                                     onFeedback: onFeedback)
@@ -65,14 +71,15 @@ private final class PinnedImageWindow: NSPanel {
     let pinID: UUID
     private let baseSize: NSSize
     private let sourcePath: String?
+    private let resolvePath: ((String) -> String)?
     private let pinImage: NSImage
     private var currentScale: CGFloat = 1.0
     private let onCloseOne: (UUID) -> Void
     private let onCloseAll: () -> Void
     private let onFeedback: ((String, ToastKind) -> Void)?
 
-    init(id: UUID, image: NSImage, sourcePath: String?, frame: NSRect, onCloseOne: @escaping (UUID) -> Void, onCloseAll: @escaping () -> Void, onFeedback: ((String, ToastKind) -> Void)?) {
-        self.pinID = id; self.pinImage = image; self.sourcePath = sourcePath; self.baseSize = frame.size
+    init(id: UUID, image: NSImage, sourcePath: String?, resolvePath: ((String) -> String)?, frame: NSRect, onCloseOne: @escaping (UUID) -> Void, onCloseAll: @escaping () -> Void, onFeedback: ((String, ToastKind) -> Void)?) {
+        self.pinID = id; self.pinImage = image; self.sourcePath = sourcePath; self.resolvePath = resolvePath; self.baseSize = frame.size
         self.onCloseOne = onCloseOne; self.onCloseAll = onCloseAll; self.onFeedback = onFeedback
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false; backgroundColor = .clear; hasShadow = true; level = .floating
@@ -128,8 +135,7 @@ private final class PinnedImageWindow: NSPanel {
         pb.writeObjects([pinImage])
     }
     @objc private func ocrSelf() {
-        guard let p = sourcePath else { return }
-        OfflineOCR.recognizeText(fromImageAt: p) { [weak self] res in
+        let handle: (Result<String, Error>) -> Void = { [weak self] res in
             if case .success(let text) = res, !text.isEmpty {
                 SystemHardware.copyTextToPasteboard(text)
                 self?.onFeedback?("已从贴图提取 \(text.count) 字并复制 ✓", .success)
@@ -137,8 +143,15 @@ private final class PinnedImageWindow: NSPanel {
                 self?.onFeedback?("贴图中未识别到文字", .warning)
             }
         }
+        if let cg = pinImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            OfflineOCR.recognizeText(cgImage: cg, completion: handle)
+        } else if let p = sourcePath {
+            OfflineOCR.recognizeText(fromImageAt: resolvePath?(p) ?? p, completion: handle)
+        }
     }
-    @objc private func revealSource() { sourcePath.map(SystemHardware.revealInFinder(path:)) }
+    @objc private func revealSource() {
+        if let p = sourcePath { SystemHardware.revealInFinder(path: resolvePath?(p) ?? p) }
+    }
     @objc private func resetScale() {
         currentScale = 1.0
         let old = frame

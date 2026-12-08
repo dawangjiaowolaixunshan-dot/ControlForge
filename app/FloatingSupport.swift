@@ -322,7 +322,7 @@ final class QuickCaptureBarController {
                 self?.store.showToast("已加入 AI Agent 素材篮 ✓", kind: .success, hud: true)
                 self?.hide()
             },
-            onReveal: { [weak self] in self?.hide(); SystemHardware.revealInFinder(path: imagePath) },
+            onReveal: { [weak self] in self?.hide(); self?.store.revealFile(path: imagePath) },
             onDelete: { [weak self] in self?.hide(); self?.store.deleteHistoryItem(path: imagePath, deleteFile: true) },
             onClose: { [weak self] in self?.hide() }
         )

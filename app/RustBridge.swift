@@ -107,6 +107,28 @@ final class ControlCenterStore: ObservableObject {
     private var badgeWork: DispatchWorkItem?
     private var pollTick = 0
     private var sampleTick = 0
+    private let pathLock = NSLock()
+    private var renamedPathMap: [String: String] = [:]
+
+    func recordPathRename(from oldPath: String, to newPath: String) {
+        guard !oldPath.isEmpty, !newPath.isEmpty, oldPath != newPath else { return }
+        pathLock.lock(); renamedPathMap[oldPath] = newPath; pathLock.unlock()
+    }
+
+    func resolveCurrentPath(_ path: String) -> String {
+        var cur = path
+        pathLock.lock()
+        for _ in 0..<8 {
+            guard let next = renamedPathMap[cur], next != cur else { break }
+            cur = next
+        }
+        pathLock.unlock()
+        return cur
+    }
+
+    func revealFile(path: String) {
+        SystemHardware.revealInFinder(path: resolveCurrentPath(path))
+    }
 
     init() {
         cf_init()
@@ -260,8 +282,9 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func ocrExistingImage(path: String, deleteAfter: Bool = false) {
-        OfflineOCR.recognizeText(fromImageAt: path) { [weak self] result in
-            if deleteAfter { try? FileManager.default.removeItem(atPath: path) }
+        let target = resolveCurrentPath(path)
+        OfflineOCR.recognizeText(fromImageAt: target) { [weak self] result in
+            if deleteAfter { try? FileManager.default.removeItem(atPath: target) }
             guard let self else { return }
             switch result {
             case .success(let text) where !text.isEmpty:
@@ -295,8 +318,9 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func annotateExistingImage(path: String, dismissPanel: @escaping () -> Void) {
-        guard FileManager.default.fileExists(atPath: path) else { showToast("原截图文件已不存在", kind: .error, hud: true); return }
-        dismissPanel(); openVoiceAnnotator(imagePath: path, deleteAfter: false, ctx: nil)
+        let target = resolveCurrentPath(path)
+        guard FileManager.default.fileExists(atPath: target) else { showToast("原截图文件已不存在", kind: .error, hud: true); return }
+        dismissPanel(); openVoiceAnnotator(imagePath: target, deleteAfter: false, ctx: nil)
     }
 
     private func openVoiceAnnotator(imagePath: String, deleteAfter: Bool, ctx: CaptureContext?) {
@@ -495,16 +519,18 @@ final class ControlCenterStore: ObservableObject {
     func clearHistory() { ctrlQueue.async { [weak self] in let r = self?.rustCall { cf_clear_history() }; DispatchQueue.main.async { self?.handleGeneric(r, okKind: .info, hud: false); self?.refreshAll() } } }
 
     func deleteHistoryItem(path: String, deleteFile: Bool) {
-        videoBasket.removeAll { $0.sourcePath == path }
+        let target = resolveCurrentPath(path)
+        videoBasket.removeAll { $0.sourcePath == target || $0.sourcePath == path }
         ctrlQueue.async { [weak self] in
             guard let self else { return }
-            let raw = path.withCString { p in self.rustCall { cf_remove_history_item(p, deleteFile) } }
+            let raw = target.withCString { p in self.rustCall { cf_remove_history_item(p, deleteFile) } }
             DispatchQueue.main.async { self.handleGeneric(raw, okKind: .info, hud: deleteFile); self.refreshAll() }
         }
     }
 
     func copyHistoryImage(_ item: HistoryItem) {
-        if SystemHardware.copyImageFileToPasteboard(path: item.path) { flashBadge("✓ 已复制"); showToast("已复制到剪贴板", kind: .success, hud: true) }
+        let target = resolveCurrentPath(item.path)
+        if SystemHardware.copyImageFileToPasteboard(path: target) { flashBadge("✓ 已复制"); showToast("已复制到剪贴板", kind: .success, hud: true) }
         else { showToast("文件不存在或无法读取", kind: .error, hud: true) }
     }
 
@@ -519,8 +545,9 @@ final class ControlCenterStore: ObservableObject {
     // MARK: - 离线分析、批量整理、贴图与 AI 素材篮（导出由 Rust 核心统一完成）
 
     func reanalyzeHistoryItem(_ item: HistoryItem) {
-        guard FileManager.default.fileExists(atPath: item.path) else { showToast("原文件已不存在", kind: .error); return }
-        scheduleAnalysis(path: item.path, kind: item.kind, mode: item.mode, date: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)), ctx: nil, note: nil, toastResult: true)
+        let target = resolveCurrentPath(item.path)
+        guard FileManager.default.fileExists(atPath: target) else { showToast("原文件已不存在", kind: .error); return }
+        scheduleAnalysis(path: target, kind: item.kind, mode: item.mode, date: Date(timeIntervalSince1970: TimeInterval(item.created_at_epoch)), ctx: nil, note: nil, toastResult: true)
     }
 
     func openBatchOrganizer() {
@@ -540,6 +567,7 @@ final class ControlCenterStore: ObservableObject {
     private func syncBatch(_ pairs: [BatchRenamePair], _ meta: [String: CaptureAnalysisResult], undo: Bool) {
         for p in pairs {
             let (from, to) = undo ? (p.newPath, p.oldPath) : (p.oldPath, p.newPath)
+            recordPathRename(from: from, to: to)
             if let i = videoBasket.firstIndex(where: { $0.sourcePath == from }) {
                 videoBasket[i].sourcePath = to
                 if let res = meta[p.oldPath] { applyMeta(res, at: i) }
@@ -564,7 +592,10 @@ final class ControlCenterStore: ObservableObject {
             guard FileManager.default.fileExists(atPath: path) else { DispatchQueue.main.async { self.analyzingPaths.remove(path) }; return }
             let res = CaptureAnalyzer.analyzeFile(at: url, kindHint: kind, modeHint: mode, capturedDate: date, context: ctx, spokenNote: note, style: style)
             var finalURL = url
-            if shouldRename && res.shouldRename, let moved = CaptureFileOperations.safeRenameFile(at: url, toFileName: res.suggestedFileName) { finalURL = moved }
+            if shouldRename && res.shouldRename, let moved = CaptureFileOperations.safeRenameFile(at: url, toFileName: res.suggestedFileName) {
+                finalURL = moved
+                self.recordPathRename(from: path, to: moved.path)
+            }
             CaptureFileOperations.writeSpotlightComment(for: finalURL, result: res)
             self.updateRustMeta(oldPath: path, newPath: finalURL.path != path ? finalURL.path : nil, res: res)
             DispatchQueue.main.async {
@@ -598,10 +629,11 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func pinImage(path: String) {
+        let target = resolveCurrentPath(path)
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.pinManager == nil { self.pinManager = PinnedImageManager() }
-            if self.pinManager?.pinImage(at: path, onFeedback: { [weak self] m, k in self?.showToast(m, kind: k, hud: true) }) == true {
+            if self.pinManager?.pinImage(at: target, resolvePath: { [weak self] p in self?.resolveCurrentPath(p) ?? p }, onFeedback: { [weak self] m, k in self?.showToast(m, kind: k, hud: true) }) == true {
                 self.pinnedCount = self.pinManager?.activeCount ?? 0
                 self.showToast("已置顶钉屏（滚轮缩放，右键识字，双击关闭）", kind: .info, duration: 2.8, hud: true)
             } else { self.showToast("无法钉屏：图片文件不存在", kind: .error, hud: true) }
@@ -620,14 +652,16 @@ final class ControlCenterStore: ObservableObject {
     }
 
     func addBasketItem(path: String, kind: String, note: String, durationSecs: UInt64?, displayTitle: String? = nil, category: String? = nil, contentDate: String? = nil, capturedAt: String? = nil, appName: String? = nil, summary: String? = nil) {
-        if let i = videoBasket.firstIndex(where: { $0.sourcePath == path }) {
+        let target = resolveCurrentPath(path)
+        if let i = videoBasket.firstIndex(where: { $0.sourcePath == target || $0.sourcePath == path }) {
+            videoBasket[i].sourcePath = target
             if !note.isEmpty { videoBasket[i].note = note }
             if let v = displayTitle { videoBasket[i].displayTitle = v }; if let v = category { videoBasket[i].category = v }
             if let v = contentDate { videoBasket[i].contentDate = v }; if let v = capturedAt { videoBasket[i].capturedAt = v }
             if let v = appName { videoBasket[i].appName = v }; if let v = summary { videoBasket[i].summary = v }
             return
         }
-        videoBasket.append(VideoBasketItem(id: UUID().uuidString, sourcePath: path, kind: kind, note: note, durationSecs: durationSecs, displayTitle: displayTitle, category: category, contentDate: contentDate, capturedAt: capturedAt, appName: appName, summary: summary))
+        videoBasket.append(VideoBasketItem(id: UUID().uuidString, sourcePath: target, kind: kind, note: note, durationSecs: durationSecs, displayTitle: displayTitle, category: category, contentDate: contentDate, capturedAt: capturedAt, appName: appName, summary: summary))
     }
 
     func removeBasketItem(id: String) { videoBasket.removeAll { $0.id == id } }
