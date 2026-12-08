@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Windows;
 using System.Windows.Media.Imaging;
 using ControlForge.App.Bridge;
 using ControlForge.App.Services;
@@ -22,6 +23,7 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
     private ulong _recordingElapsedSecs;
     private string _statusMessage = "已就绪 · 空闲常驻";
     private bool _isBusy;
+    private bool _isChineseOcrSupported = true;
 
     public ControlCenterStore()
         : this(new RustCoreBridge())
@@ -36,6 +38,10 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public ObservableCollection<CaptureRecord> History { get; } = [];
+
+    public ObservableCollection<VideoBasketItem> VideoBasket { get; } = [];
+
+    public RustCoreBridge Bridge => _bridge;
 
     public AppConfig Config
     {
@@ -137,6 +143,30 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
     public string HistoryCountText => History.Count == 0
         ? "暂无最近捕获记录"
         : $"最近 {History.Count} 条记录";
+
+    public bool IsBasketEmpty => VideoBasket.Count == 0;
+
+    public int BasketCount => VideoBasket.Count;
+
+    public string BasketCountText => VideoBasket.Count == 0
+        ? "AI Agent 素材篮（空）"
+        : $"AI Agent 素材篮（{VideoBasket.Count} 项）";
+
+    public bool IsChineseOcrSupported
+    {
+        get => _isChineseOcrSupported;
+        private set
+        {
+            if (_isChineseOcrSupported != value)
+            {
+                _isChineseOcrSupported = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsChineseOcrMissing));
+            }
+        }
+    }
+
+    public bool IsChineseOcrMissing => !_isChineseOcrSupported;
 
     public string NamingStyle => Config.NamingStyle;
 
@@ -294,7 +324,302 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
 
     public void SetStatus(string message)
     {
-        StatusMessage = message;
+        RunOnUiThread(() => StatusMessage = message);
+    }
+
+    public void RefreshOcrLanguageSupport(bool supported)
+    {
+        RunOnUiThread(() => IsChineseOcrSupported = supported);
+    }
+
+    public CaptureAnalysisResponse AnalyzeTextLayout(TextLayoutAnalysisRequest request)
+    {
+        return _bridge.AnalyzeTextLayout(request);
+    }
+
+    public CaptureAnalysisResponse AnalyzeVideoFrames(VideoFramesAnalysisRequest request)
+    {
+        return _bridge.AnalyzeVideoFrames(request);
+    }
+
+    public FormatFilenameResponse FormatCaptureFilename(FormatFilenameRequest request)
+    {
+        return _bridge.FormatCaptureFilename(request);
+    }
+
+    public void ApplyCaptureAnalysisResult(
+        string oldPath,
+        string? newPath,
+        CaptureAnalysisResponse result,
+        ulong capturedEpoch = 0)
+    {
+        if (string.IsNullOrWhiteSpace(oldPath))
+        {
+            return;
+        }
+
+        string effectivePath = !string.IsNullOrWhiteSpace(newPath) && !string.Equals(newPath, oldPath, StringComparison.Ordinal)
+            ? newPath!
+            : oldPath;
+
+        string? title = NullIfWhiteSpace(result.DisplayTitle);
+        string? contentDate = NullIfWhiteSpace(result.ContentDate);
+        string? category = NullIfWhiteSpace(result.Category);
+        string? appName = NullIfWhiteSpace(result.AppName);
+        string? summary = NullIfWhiteSpace(result.Summary);
+
+        _ = _bridge.UpdateCaptureMetadata(
+            oldPath: oldPath,
+            newPath: string.Equals(effectivePath, oldPath, StringComparison.Ordinal) ? null : effectivePath,
+            displayTitle: title,
+            contentDate: contentDate,
+            category: category,
+            appName: appName,
+            summary: summary);
+
+        RunOnUiThread(() =>
+        {
+            VideoBasketItem? basketItem = VideoBasket.FirstOrDefault(item =>
+                string.Equals(item.SourcePath, oldPath, StringComparison.OrdinalIgnoreCase));
+            if (basketItem is not null)
+            {
+                basketItem.SourcePath = effectivePath;
+                ApplyMetadataToBasketItem(basketItem, result, capturedEpoch);
+            }
+
+            _ = RefreshLight();
+        });
+    }
+
+    public void SyncBatchRenameResults(
+        IReadOnlyList<BatchRenamePair> pairs,
+        IReadOnlyDictionary<string, CaptureAnalysisResponse>? metadataByOldPath,
+        bool isUndo)
+    {
+        if (pairs.Count == 0)
+        {
+            return;
+        }
+
+        foreach (BatchRenamePair pair in pairs)
+        {
+            string fromPath = isUndo ? pair.NewPath : pair.OldPath;
+            string toPath = isUndo ? pair.OldPath : pair.NewPath;
+
+            CaptureAnalysisResponse? analysis = null;
+            if (metadataByOldPath is not null)
+            {
+                _ = metadataByOldPath.TryGetValue(pair.OldPath, out analysis);
+            }
+
+            _ = _bridge.UpdateCaptureMetadata(
+                oldPath: fromPath,
+                newPath: toPath,
+                displayTitle: NullIfWhiteSpace(analysis?.DisplayTitle),
+                contentDate: NullIfWhiteSpace(analysis?.ContentDate),
+                category: NullIfWhiteSpace(analysis?.Category),
+                appName: NullIfWhiteSpace(analysis?.AppName),
+                summary: NullIfWhiteSpace(analysis?.Summary));
+        }
+
+        RunOnUiThread(() =>
+        {
+            foreach (BatchRenamePair pair in pairs)
+            {
+                string fromPath = isUndo ? pair.NewPath : pair.OldPath;
+                string toPath = isUndo ? pair.OldPath : pair.NewPath;
+                VideoBasketItem? basketItem = VideoBasket.FirstOrDefault(item =>
+                    string.Equals(item.SourcePath, fromPath, StringComparison.OrdinalIgnoreCase));
+                if (basketItem is not null)
+                {
+                    basketItem.SourcePath = toPath;
+                    if (metadataByOldPath is not null && metadataByOldPath.TryGetValue(pair.OldPath, out CaptureAnalysisResponse? analysis))
+                    {
+                        ApplyMetadataToBasketItem(basketItem, analysis, 0);
+                    }
+                }
+            }
+
+            _ = RefreshLight();
+        });
+    }
+
+    public bool IsInBasket(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        return VideoBasket.Any(item => string.Equals(item.SourcePath, path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool ToggleBasketItem(CaptureRecord record)
+    {
+        if (record is null || string.IsNullOrWhiteSpace(record.Path))
+        {
+            return false;
+        }
+
+        int existingIndex = -1;
+        for (int i = 0; i < VideoBasket.Count; i++)
+        {
+            if (string.Equals(VideoBasket[i].SourcePath, record.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                existingIndex = i;
+                break;
+            }
+        }
+
+        if (existingIndex >= 0)
+        {
+            VideoBasket.RemoveAt(existingIndex);
+            RaiseBasketChanged();
+            SyncHistoryBasketFlags();
+            StatusMessage = $"已从 AI Agent 素材篮移除 · {record.FileName}";
+            return false;
+        }
+
+        if (!File.Exists(record.Path))
+        {
+            StatusMessage = "原文件不存在，无法加入 AI Agent 素材篮";
+            return false;
+        }
+
+        string normalizedKind = string.Equals(record.Kind, "recording", StringComparison.OrdinalIgnoreCase)
+            ? "recording"
+            : (string.Equals(record.Mode, "voice_annotated", StringComparison.OrdinalIgnoreCase)
+                ? "annotated"
+                : "screenshot");
+
+        string? capturedAt = record.CreatedAtEpoch > 0
+            ? DateTimeOffset.FromUnixTimeSeconds((long)record.CreatedAtEpoch).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+            : null;
+
+        VideoBasket.Add(new VideoBasketItem
+        {
+            SourcePath = record.Path,
+            Kind = normalizedKind,
+            Note = string.Empty,
+            DurationSecs = record.DurationSecs,
+            DisplayTitle = NullIfWhiteSpace(record.DisplayTitle),
+            Category = NullIfWhiteSpace(record.Category),
+            ContentDate = NullIfWhiteSpace(record.ContentDate),
+            CapturedAt = capturedAt,
+            AppName = NullIfWhiteSpace(record.AppName),
+            Summary = NullIfWhiteSpace(record.Summary)
+        });
+
+        RaiseBasketChanged();
+        SyncHistoryBasketFlags();
+        StatusMessage = $"已加入 AI Agent 素材篮（共 {VideoBasket.Count} 项）";
+        return true;
+    }
+
+    public void RemoveBasketItem(string id)
+    {
+        for (int i = VideoBasket.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(VideoBasket[i].Id, id, StringComparison.Ordinal))
+            {
+                VideoBasket.RemoveAt(i);
+            }
+        }
+
+        RaiseBasketChanged();
+        SyncHistoryBasketFlags();
+        StatusMessage = VideoBasket.Count == 0
+            ? "AI Agent 素材篮已清空"
+            : $"已更新素材篮（剩余 {VideoBasket.Count} 项）";
+    }
+
+    public void MoveBasketItem(string id, int offset)
+    {
+        int idx = -1;
+        for (int i = 0; i < VideoBasket.Count; i++)
+        {
+            if (string.Equals(VideoBasket[i].Id, id, StringComparison.Ordinal))
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        if (idx < 0)
+        {
+            return;
+        }
+
+        int target = idx + offset;
+        if (target < 0 || target >= VideoBasket.Count)
+        {
+            return;
+        }
+
+        VideoBasket.Move(idx, target);
+    }
+
+    public void UpdateBasketNote(string id, string note)
+    {
+        VideoBasketItem? item = VideoBasket.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+        if (item is not null)
+        {
+            item.Note = note ?? string.Empty;
+        }
+    }
+
+    public void ClearBasket()
+    {
+        if (VideoBasket.Count == 0)
+        {
+            return;
+        }
+
+        VideoBasket.Clear();
+        RaiseBasketChanged();
+        SyncHistoryBasketFlags();
+        StatusMessage = "已清空 AI Agent 素材篮";
+    }
+
+    public (bool Ok, string Message, ExportedAIBundle? Bundle) ExportVideoBasket(
+        bool openFolder = false,
+        bool copyPromptToClipboard = true)
+    {
+        if (VideoBasket.Count == 0)
+        {
+            string emptyMsg = "素材篮还是空的，请先在上方记录中点击「+素材篮」收集截图或录屏";
+            StatusMessage = emptyMsg;
+            return (false, emptyMsg, null);
+        }
+
+        string baseDir = RecordingService.ResolveRecordingDirectory(Config.RecordingDir);
+        try
+        {
+            Directory.CreateDirectory(baseDir);
+            ExportedAIBundle bundle = VideoBasketExporter.ExportBundle(
+                VideoBasket.ToList(),
+                baseDir,
+                copyPromptToClipboard);
+
+            string successMsg = $"已打包 {bundle.ItemCount} 项素材并复制 AI 指令 · {Path.GetFileName(bundle.BundleDir)}";
+            StatusMessage = successMsg;
+
+            if (openFolder && Directory.Exists(bundle.BundleDir))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{bundle.BundleDir}\"")
+                {
+                    UseShellExecute = true
+                });
+            }
+
+            return (true, successMsg, bundle);
+        }
+        catch (Exception ex)
+        {
+            string errMsg = $"导出素材包失败：{ex.Message}";
+            StatusMessage = errMsg;
+            return (false, errMsg, null);
+        }
     }
 
     public bool CopyHistoryImageToClipboard(string path)
@@ -390,12 +715,83 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
         {
             foreach (CaptureRecord item in items)
             {
-                History.Add(item);
+                bool inBasket = IsInBasket(item.Path);
+                History.Add(inBasket ? item with { IsInBasket = true } : item);
             }
         }
 
         OnPropertyChanged(nameof(IsHistoryEmpty));
         OnPropertyChanged(nameof(HistoryCountText));
+    }
+
+    private void SyncHistoryBasketFlags()
+    {
+        for (int i = 0; i < History.Count; i++)
+        {
+            CaptureRecord record = History[i];
+            bool inBasket = IsInBasket(record.Path);
+            if (record.IsInBasket != inBasket)
+            {
+                History[i] = record with { IsInBasket = inBasket };
+            }
+        }
+    }
+
+    private void RaiseBasketChanged()
+    {
+        OnPropertyChanged(nameof(IsBasketEmpty));
+        OnPropertyChanged(nameof(BasketCount));
+        OnPropertyChanged(nameof(BasketCountText));
+    }
+
+    private static void ApplyMetadataToBasketItem(VideoBasketItem item, CaptureAnalysisResponse result, ulong capturedEpoch)
+    {
+        if (!string.IsNullOrWhiteSpace(result.DisplayTitle))
+        {
+            item.DisplayTitle = result.DisplayTitle;
+        }
+        if (!string.IsNullOrWhiteSpace(result.Category))
+        {
+            item.Category = result.Category;
+        }
+        if (!string.IsNullOrWhiteSpace(result.ContentDate))
+        {
+            item.ContentDate = result.ContentDate;
+        }
+        if (capturedEpoch > 0)
+        {
+            item.CapturedAt = DateTimeOffset.FromUnixTimeSeconds((long)capturedEpoch)
+                .ToLocalTime()
+                .ToString("yyyy-MM-dd HH:mm");
+        }
+        if (!string.IsNullOrWhiteSpace(result.AppName))
+        {
+            item.AppName = result.AppName;
+        }
+        if (!string.IsNullOrWhiteSpace(result.Summary))
+        {
+            item.Summary = result.Summary;
+        }
+    }
+
+    private static string? NullIfWhiteSpace(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+
+    private static void RunOnUiThread(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        if (!dispatcher.HasShutdownStarted)
+        {
+            dispatcher.Invoke(action);
+        }
     }
 
     private void RaiseRecordingStatePropertiesChanged()

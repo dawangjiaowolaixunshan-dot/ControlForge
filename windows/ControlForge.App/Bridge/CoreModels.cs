@@ -132,6 +132,12 @@ public sealed record CaptureRecord
     public bool HasContentDate => !string.IsNullOrWhiteSpace(ContentDate);
 
     [JsonIgnore]
+    public bool IsInBasket { get; init; }
+
+    [JsonIgnore]
+    public string BasketActionLabel => IsInBasket ? "移出篮" : "+素材篮";
+
+    [JsonIgnore]
     public bool IsImageRecord
     {
         get

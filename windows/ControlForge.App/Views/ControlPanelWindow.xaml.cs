@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -41,6 +42,8 @@ public partial class ControlPanelWindow : Window
 
     public event Action<HotKeyAction>? ActionTriggered;
     public event Action? WindowScreenshotRequested;
+    public event Action? BatchOrganizerRequested;
+    public event Action<CaptureRecord>? ReanalyzeRecordRequested;
 
     public void ShowAtBottomRight()
     {
@@ -50,6 +53,9 @@ public partial class ControlPanelWindow : Window
 
         Rect workArea = SystemParameters.WorkArea;
         MaxHeight = Math.Max(360, workArea.Height - 24);
+        double scrollBudget = Math.Max(240, workArea.Height - 130);
+        MainViewScroll.MaxHeight = scrollBudget;
+        SettingsViewScroll.MaxHeight = scrollBudget;
 
         if (!IsVisible)
         {
@@ -175,7 +181,7 @@ public partial class ControlPanelWindow : Window
         {
             SyncConfigToInputs();
             RefreshHotKeyList();
-            MainViewPanel.Visibility = Visibility.Collapsed;
+            MainViewScroll.Visibility = Visibility.Collapsed;
             SettingsViewScroll.Visibility = Visibility.Visible;
             SettingsToggleButton.Content = "返回";
         }
@@ -183,7 +189,7 @@ public partial class ControlPanelWindow : Window
         {
             CancelHotKeyCapture();
             SettingsViewScroll.Visibility = Visibility.Collapsed;
-            MainViewPanel.Visibility = Visibility.Visible;
+            MainViewScroll.Visibility = Visibility.Visible;
             SettingsToggleButton.Content = "设置";
         }
     }
@@ -211,6 +217,32 @@ public partial class ControlPanelWindow : Window
     private void OnEmergencyResetClick(object sender, RoutedEventArgs e)
         => ActionTriggered?.Invoke(HotKeyAction.EmergencyReset);
 
+    private void OnOpenBatchOrganizerClick(object sender, RoutedEventArgs e)
+    {
+        if (!_isPinned)
+        {
+            HidePanel();
+        }
+        BatchOrganizerRequested?.Invoke();
+    }
+
+    private void OnOpenRegionLanguageSettingsClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:regionlanguage")
+            {
+                UseShellExecute = true
+            });
+            _store.SetStatus("已打开 Windows 语言与区域设置，请添加「中文（简体）」语言功能包中的 OCR 组件");
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"无法打开系统语言设置：{ex.Message}");
+            _feedbackHud.ShowMessage("跳转系统设置失败", ex.Message, isError: true);
+        }
+    }
+
     private void OnClearHistoryClick(object sender, RoutedEventArgs e)
     {
         bool ok = _store.ClearHistory();
@@ -228,6 +260,31 @@ public partial class ControlPanelWindow : Window
         _feedbackHud.ShowMessage(ok ? "已复制到剪贴板" : "复制失败", _store.StatusMessage, !ok);
     }
 
+    private void OnReanalyzeHistoryItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: CaptureRecord record })
+        {
+            return;
+        }
+
+        _store.SetStatus($"正在后台重新识别：{record.FileName}");
+        ReanalyzeRecordRequested?.Invoke(record);
+    }
+
+    private void OnToggleHistoryBasketClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: CaptureRecord record })
+        {
+            return;
+        }
+
+        bool added = _store.ToggleBasketItem(record);
+        _feedbackHud.ShowMessage(
+            added ? "已加入 AI Agent 素材篮" : "已从素材篮移出",
+            _store.StatusMessage,
+            isError: !added && _store.StatusMessage.Contains("不存在", StringComparison.Ordinal));
+    }
+
     private void OnOpenHistoryItemInExplorerClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string path })
@@ -239,6 +296,46 @@ public partial class ControlPanelWindow : Window
         if (!ok)
         {
             _feedbackHud.ShowMessage("定位文件失败", _store.StatusMessage, isError: true);
+        }
+    }
+
+    private void OnClearBasketClick(object sender, RoutedEventArgs e)
+    {
+        _store.ClearBasket();
+        _feedbackHud.ShowMessage("已清空素材篮", "可随时从上方记录重新收集素材");
+    }
+
+    private void OnExportVideoBasketClick(object sender, RoutedEventArgs e)
+    {
+        (bool ok, string msg, ExportedAIBundle? bundle) = _store.ExportVideoBasket(openFolder: true);
+        _feedbackHud.ShowMessage(
+            ok ? $"已导出 {bundle?.ItemCount ?? 0} 项素材并复制指令" : "导出素材包失败",
+            msg,
+            isError: !ok,
+            durationMs: ok ? 3800 : 2800);
+    }
+
+    private void OnMoveBasketItemUpClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id })
+        {
+            _store.MoveBasketItem(id, -1);
+        }
+    }
+
+    private void OnMoveBasketItemDownClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id })
+        {
+            _store.MoveBasketItem(id, 1);
+        }
+    }
+
+    private void OnRemoveBasketItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id })
+        {
+            _store.RemoveBasketItem(id);
         }
     }
 

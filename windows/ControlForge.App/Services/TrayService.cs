@@ -17,6 +17,7 @@ public sealed class TrayService : IDisposable
     private const uint MenuIdRecordFullscreen = 1003;
     private const uint MenuIdRecordRegion = 1004;
     private const uint MenuIdEmergencyReset = 1005;
+    private const uint MenuIdBatchOrganizer = 1006;
     private const uint MenuIdExit = 1099;
 
     private readonly HwndSource _messageWindow;
@@ -52,6 +53,7 @@ public sealed class TrayService : IDisposable
     public event Action? RecordFullscreenRequested;
     public event Action? RecordRegionRequested;
     public event Action? EmergencyResetRequested;
+    public event Action? BatchOrganizerRequested;
     public event Action? ExitRequested;
 
     public void SetRecordingState(bool isRecording, ulong elapsedSecs = 0)
@@ -183,6 +185,8 @@ public sealed class TrayService : IDisposable
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(MenuIdRecordRegion), "选区录屏 (Alt+Shift+6)");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(MenuIdEmergencyReset), "急救复位 (Alt+Shift+X)");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_SEPARATOR, UIntPtr.Zero, null);
+            Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(MenuIdBatchOrganizer), "批量整理旧文件...");
+            Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_SEPARATOR, UIntPtr.Zero, null);
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(MenuIdExit), "退出控台");
 
             Win32Interop.GetCursorPos(out Win32Interop.POINT pt);
@@ -214,6 +218,9 @@ public sealed class TrayService : IDisposable
                     break;
                 case MenuIdEmergencyReset:
                     EmergencyResetRequested?.Invoke();
+                    break;
+                case MenuIdBatchOrganizer:
+                    BatchOrganizerRequested?.Invoke();
                     break;
                 case MenuIdExit:
                     ExitRequested?.Invoke();

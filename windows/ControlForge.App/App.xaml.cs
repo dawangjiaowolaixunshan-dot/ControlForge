@@ -22,11 +22,14 @@ public partial class App : Application
     private HotKeyService? _hotKeyService;
     private ScreenshotService? _screenshotService;
     private RecordingService? _recordingService;
+    private OcrAnalysisService? _ocrAnalysisService;
+    private BatchOrganizerWindow? _batchOrganizerWindow;
     private RecordingHudWindow? _recordingHud;
     private FeedbackHudWindow? _feedbackHud;
     private ControlPanelWindow? _controlPanel;
     private bool _isCapturingScreenshot;
     private bool _isTogglingRecording;
+    private bool _isRecognizingOcr;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -56,8 +59,12 @@ public partial class App : Application
             _hotKeyService = new HotKeyService();
             _screenshotService = new ScreenshotService(_store);
             _recordingService = new RecordingService(_store);
+            _ocrAnalysisService = new OcrAnalysisService(_store);
             _controlPanel = new ControlPanelWindow(_store, _hotKeyService, _feedbackHud);
             _trayService = new TrayService();
+
+            bool zhOcrSupported = OcrAnalysisService.IsSimplifiedChineseOcrSupported();
+            _store.RefreshOcrLanguageSupport(zhOcrSupported);
 
             WireEvents();
 
@@ -66,6 +73,11 @@ public partial class App : Application
             {
                 _store.SetStatus(hotKeyWarnings[0]);
                 _feedbackHud.ShowMessage("部分快捷键被占用", hotKeyWarnings[0], isError: true, durationMs: 3600);
+            }
+            else if (!zhOcrSupported)
+            {
+                _store.SetStatus("缺少简体中文离线 OCR 语言包，请在控台面板点击「一键安装」");
+                _feedbackHud.ShowMessage("缺少简体中文 OCR 语言包", "已在控台面板提供一键安装入口，暂回退英文识字", durationMs: 3600);
             }
             else
             {
@@ -101,6 +113,7 @@ public partial class App : Application
             _trayService.RecordFullscreenRequested += () => HandleAction(HotKeyAction.ToggleRecordFullscreen);
             _trayService.RecordRegionRequested += () => HandleAction(HotKeyAction.ToggleRecordRegion);
             _trayService.EmergencyResetRequested += () => HandleAction(HotKeyAction.EmergencyReset);
+            _trayService.BatchOrganizerRequested += OpenBatchOrganizerWindow;
             _trayService.ExitRequested += ExitApplication;
         }
 
@@ -113,6 +126,26 @@ public partial class App : Application
         {
             _controlPanel.ActionTriggered += HandleAction;
             _controlPanel.WindowScreenshotRequested += () => _ = ExecuteScreenshotAsync("window");
+            _controlPanel.BatchOrganizerRequested += OpenBatchOrganizerWindow;
+            _controlPanel.ReanalyzeRecordRequested += record => _ocrAnalysisService?.EnqueueReanalysis(record);
+        }
+
+        if (_ocrAnalysisService is not null)
+        {
+            _ocrAnalysisService.AnalysisCompleted += OnOcrAnalysisCompleted;
+        }
+
+        if (_ocrAnalysisService is not null)
+        {
+            _ocrAnalysisService.AnalysisCompleted -= OnOcrAnalysisCompleted;
+            _ocrAnalysisService.Dispose();
+            _ocrAnalysisService = null;
+        }
+
+        if (_batchOrganizerWindow is not null)
+        {
+            _batchOrganizerWindow.Close();
+            _batchOrganizerWindow = null;
         }
 
         if (_recordingService is not null)
@@ -157,7 +190,7 @@ public partial class App : Application
                 break;
 
             case HotKeyAction.OcrRegion:
-                ShowStageHint("框选秒识字（OCR）", "将在 M5 阶段接入 Windows.Media.Ocr 离线识字");
+                _ = ExecuteRegionOcrAsync();
                 break;
 
             case HotKeyAction.VoiceAnnotateRegion:
@@ -203,6 +236,11 @@ public partial class App : Application
             }
 
             _ = _store.RegisterCaptureRecord("screenshot", mode, result.FilePath);
+            _ocrAnalysisService?.EnqueuePostCaptureAnalysis(
+                filePath: result.FilePath,
+                kind: "screenshot",
+                mode: mode,
+                context: result.Context);
 
             string clipText = result.CopiedToClipboard ? "，已复制剪贴板" : string.Empty;
             string hudTitle = $"截屏已保存（{result.Width}×{result.Height}{clipText}）";
@@ -366,6 +404,11 @@ public partial class App : Application
                     result.Mode,
                     result.FilePath,
                     (long)result.DurationSecs);
+                _ocrAnalysisService?.EnqueuePostCaptureAnalysis(
+                    filePath: result.FilePath,
+                    kind: "recording",
+                    mode: result.Mode,
+                    context: result.DominantContext);
 
                 string fileName = Path.GetFileName(result.FilePath);
                 string durText = RecordingHudLayout.FormatElapsedTime(result.DurationSecs);
@@ -469,6 +512,173 @@ public partial class App : Application
         }
     }
 
+    private async Task ExecuteRegionOcrAsync()
+    {
+        if (_isRecognizingOcr || _isCapturingScreenshot || _ocrAnalysisService is null || _store is null)
+        {
+            return;
+        }
+
+        _isRecognizingOcr = true;
+        try
+        {
+            if (_controlPanel?.IsVisible == true)
+            {
+                _controlPanel.HidePanel();
+                await Task.Delay(80);
+            }
+
+            var snapshotProvider = new GdiScreenSnapshotProvider();
+            PixelRect virtualBounds = snapshotProvider.GetVirtualScreenBounds();
+            BitmapSource fullSnapshot = snapshotProvider.CaptureBounds(virtualBounds);
+
+            var overlay = new RegionOverlayWindow(
+                OverlayCaptureMode.Region,
+                fullSnapshot,
+                virtualBounds,
+                windows: null,
+                regionIdlePrompt: "拖拽框选要离线识别文字的区域 · Esc 或右键取消");
+            bool? confirmed = overlay.ShowDialog();
+            OverlaySelectionResult? selection = confirmed == true ? overlay.Result : null;
+            if (selection is null)
+            {
+                _store.SetStatus("已取消框选秒识字");
+                return;
+            }
+
+            BitmapSource cropped = ScreenshotService.CropBitmap(
+                fullSnapshot,
+                virtualBounds,
+                selection.GlobalPhysicalBounds);
+
+            OcrRecognitionOutput ocr = await _ocrAnalysisService.RecognizeBitmapSourceAsync(cropped);
+            _store.RefreshOcrLanguageSupport(ocr.ChineseLanguageSupported);
+
+            if (string.IsNullOrWhiteSpace(ocr.FullText))
+            {
+                if (!ocr.ChineseLanguageSupported)
+                {
+                    _store.SetStatus("未识别到文字 · 缺少简体中文 OCR 语言包，请在控台面板点击「一键安装」");
+                    _feedbackHud?.ShowMessage(
+                        "未识别到文字（缺少中文 OCR 包）",
+                        "请打开控台面板点击「一键安装」添加简体中文离线识字包",
+                        isError: true,
+                        durationMs: 3600);
+                }
+                else
+                {
+                    _store.SetStatus("框选区域内未识别到有效文字");
+                    _feedbackHud?.ShowMessage("未识别到文字", "请尝试框选字号更大或对比度更清晰的文本区域");
+                }
+                return;
+            }
+
+            bool copied = VideoBasketExporter.TryCopyTextToClipboard(ocr.FullText);
+            string oneLine = ocr.FullText
+                .Replace("\r\n", " ", StringComparison.Ordinal)
+                .Replace('\n', ' ')
+                .Trim();
+            string preview = oneLine.Length <= 48 ? oneLine : $"{oneLine[..48]}…";
+
+            if (!copied)
+            {
+                _store.SetStatus($"已识别 {ocr.FullText.Length} 字，但写入剪贴板失败");
+                _feedbackHud?.ShowMessage("识别完成（剪贴板写入失败）", preview, isError: true);
+                return;
+            }
+
+            if (!ocr.ChineseLanguageSupported)
+            {
+                _store.SetStatus($"已复制识字结果（缺少中文 OCR 包，英文回退）：{preview}");
+                _feedbackHud?.ShowMessage("已复制识字结果（建议安装中文包）", preview, durationMs: 3400);
+            }
+            else
+            {
+                _store.SetStatus($"已离线识别并复制 {ocr.FullText.Length} 字：{preview}");
+                _feedbackHud?.ShowMessage($"已复制 {ocr.FullText.Length} 字到剪贴板", preview);
+            }
+        }
+        catch (Exception ex)
+        {
+            _store.SetStatus($"框选识字出错：{ex.Message}");
+            _feedbackHud?.ShowMessage("离线 OCR 异常", ex.Message, isError: true);
+        }
+        finally
+        {
+            _isRecognizingOcr = false;
+        }
+    }
+
+    private void OpenBatchOrganizerWindow()
+    {
+        if (_store is null || _ocrAnalysisService is null)
+        {
+            return;
+        }
+
+        if (_batchOrganizerWindow is not null)
+        {
+            if (_batchOrganizerWindow.WindowState == WindowState.Minimized)
+            {
+                _batchOrganizerWindow.WindowState = WindowState.Normal;
+            }
+            _batchOrganizerWindow.Activate();
+            return;
+        }
+
+        var win = new BatchOrganizerWindow(_store, _ocrAnalysisService);
+        win.Closed += (senderObj, args) =>
+        {
+            if (ReferenceEquals(_batchOrganizerWindow, win))
+            {
+                _batchOrganizerWindow = null;
+            }
+        };
+        _batchOrganizerWindow = win;
+        win.Show();
+        win.Activate();
+    }
+
+    private void OnOcrAnalysisCompleted(CaptureAnalysisOutcome outcome)
+    {
+        if (Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        void Apply()
+        {
+            string category = string.IsNullOrWhiteSpace(outcome.Response.Category)
+                ? "已识别"
+                : outcome.Response.Category!;
+            string label = !string.IsNullOrWhiteSpace(outcome.Response.DisplayTitle)
+                ? outcome.Response.DisplayTitle!
+                : Path.GetFileName(outcome.FinalPath);
+
+            string status = outcome.Renamed
+                ? $"已智能归档「{category}」· {Path.GetFileName(outcome.FinalPath)}"
+                : $"已完成离线分析「{category}」· {label}";
+            _store?.SetStatus(status);
+
+            if (!outcome.ChineseLanguageSupported)
+            {
+                _feedbackHud?.ShowMessage(
+                    $"离线识别「{category}」（缺少中文 OCR 包）",
+                    $"{label} · 建议点击面板「一键安装」",
+                    durationMs: 3200);
+            }
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            _ = Dispatcher.BeginInvoke((Action)Apply);
+        }
+    }
+
     private void ShowStageHint(string title, string detail)
     {
         _store?.SetStatus($"{title}：{detail}");
@@ -483,6 +693,19 @@ public partial class App : Application
 
     private void CleanupResources()
     {
+        if (_ocrAnalysisService is not null)
+        {
+            _ocrAnalysisService.AnalysisCompleted -= OnOcrAnalysisCompleted;
+            _ocrAnalysisService.Dispose();
+            _ocrAnalysisService = null;
+        }
+
+        if (_batchOrganizerWindow is not null)
+        {
+            _batchOrganizerWindow.Close();
+            _batchOrganizerWindow = null;
+        }
+
         if (_recordingService is not null)
         {
             _recordingService.StateChanged -= OnRecordingStateChanged;

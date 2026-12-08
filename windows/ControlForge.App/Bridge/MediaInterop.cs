@@ -25,6 +25,24 @@ public static class MediaInterop
 
     public const uint MFVideoInterlace_Progressive = 2;
 
+    public const uint MF_SOURCE_READER_FIRST_VIDEO_STREAM = 0xFFFFFFFC;
+    public const uint MF_SOURCE_READER_FIRST_AUDIO_STREAM = 0xFFFFFFFD;
+    public const uint MF_SOURCE_READER_ALL_STREAMS = 0xFFFFFFFE;
+    public const uint MF_SOURCE_READER_MEDIASOURCE = 0xFFFFFFFF;
+
+    public const uint MF_SOURCE_READERF_ERROR = 0x00000001;
+    public const uint MF_SOURCE_READERF_ENDOFSTREAM = 0x00000002;
+    public const uint MF_SOURCE_READERF_NEWSTREAM = 0x00000004;
+    public const uint MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED = 0x00000010;
+    public const uint MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED = 0x00000020;
+    public const uint MF_SOURCE_READERF_STREAMTICK = 0x00000100;
+
+    public const ushort VT_EMPTY = 0;
+    public const ushort VT_I4 = 3;
+    public const ushort VT_UI4 = 19;
+    public const ushort VT_I8 = 20;
+    public const ushort VT_UI8 = 21;
+
     public const int EDataFlow_eRender = 0;
     public const int EDataFlow_eCapture = 1;
     public const int EDataFlow_eAll = 2;
@@ -92,6 +110,8 @@ public static class MediaInterop
     public static readonly Guid MF_MT_MPEG2_PROFILE = new("ad76a80b-2d5c-4e0b-b375-64e520137036");
 
     public static readonly Guid MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = new("a634a91c-822b-41b9-a494-4de4643612b0");
+    public static readonly Guid MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING = new("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d");
+    public static readonly Guid MF_PD_DURATION = new("6c990d33-bb8e-477a-8598-0d5d96efd88a");
     public static readonly Guid MF_SINK_WRITER_DISABLE_THROTTLING = new("08b845d8-2b74-4afe-9d53-be16d2d5ae4f");
     public static readonly Guid MF_LOW_LATENCY = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
 
@@ -118,6 +138,73 @@ public static class MediaInterop
         public Guid SubFormat;
     }
 
+    // MARK: - PROPVARIANT（用于读取 MF_PD_DURATION 与 IMFSourceReader::SetCurrentPosition，24 字节兼容 x64）
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    public struct PROPVARIANT
+    {
+        [FieldOffset(0)]
+        public ushort vt;
+
+        [FieldOffset(2)]
+        public ushort wReserved1;
+
+        [FieldOffset(4)]
+        public ushort wReserved2;
+
+        [FieldOffset(6)]
+        public ushort wReserved3;
+
+        [FieldOffset(8)]
+        public int lVal;
+
+        [FieldOffset(8)]
+        public uint ulVal;
+
+        [FieldOffset(8)]
+        public long hVal;
+
+        [FieldOffset(8)]
+        public ulong uhVal;
+
+        [FieldOffset(8)]
+        public IntPtr ptrVal;
+
+        [FieldOffset(16)]
+        public IntPtr ptrVal2;
+
+        public static PROPVARIANT FromInt64(long value)
+        {
+            return new PROPVARIANT
+            {
+                vt = VT_I8,
+                hVal = value
+            };
+        }
+
+        public readonly bool TryGetInt64(out long value)
+        {
+            switch (vt)
+            {
+                case VT_I8:
+                    value = hVal;
+                    return true;
+                case VT_UI8:
+                    value = uhVal <= long.MaxValue ? (long)uhVal : long.MaxValue;
+                    return true;
+                case VT_I4:
+                    value = lVal;
+                    return true;
+                case VT_UI4:
+                    value = ulVal;
+                    return true;
+                default:
+                    value = 0;
+                    return false;
+            }
+        }
+    }
+
     // MARK: - DllImport 声明
 
     [DllImport("ole32.dll", ExactSpelling = true)]
@@ -133,6 +220,9 @@ public static class MediaInterop
         uint dwClsContext,
         [In] ref Guid riid,
         [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int PropVariantClear(ref PROPVARIANT pvar);
 
     [DllImport("mfplat.dll", ExactSpelling = true)]
     public static extern int MFStartup(uint Version, uint dwFlags);
@@ -165,12 +255,34 @@ public static class MediaInterop
         [In, MarshalAs(UnmanagedType.Interface)] IMFAttributes? pAttributes,
         [MarshalAs(UnmanagedType.Interface)] out IMFSinkWriter? ppSinkWriter);
 
+    [DllImport("mfreadwrite.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int MFCreateSourceReaderFromURL(
+        [MarshalAs(UnmanagedType.LPWStr)] string? pwszURL,
+        [In, MarshalAs(UnmanagedType.Interface)] IMFAttributes? pAttributes,
+        [MarshalAs(UnmanagedType.Interface)] out IMFSourceReader? ppSourceReader);
+
     // MARK: - Media Foundation 内联属性辅助方法
 
     public static int MFSetAttributeSize(IMFMediaType mediaType, Guid guidKey, uint width, uint height)
     {
         ulong packed = ((ulong)width << 32) | height;
         return mediaType.SetUINT64(ref guidKey, packed);
+    }
+
+    public static int MFGetAttributeSize(IMFMediaType mediaType, Guid guidKey, out uint width, out uint height)
+    {
+        int hr = mediaType.GetUINT64(ref guidKey, out ulong packed);
+        if (hr >= 0)
+        {
+            width = (uint)(packed >> 32);
+            height = (uint)(packed & 0xFFFFFFFF);
+        }
+        else
+        {
+            width = 0;
+            height = 0;
+        }
+        return hr;
     }
 
     public static int MFSetAttributeRatio(IMFMediaType mediaType, Guid guidKey, uint numerator, uint denominator)
@@ -619,6 +731,63 @@ public static class MediaInterop
 
         [PreserveSig]
         int GetStatistics(uint dwStreamIndex, IntPtr pStats);
+    }
+
+    [ComImport]
+    [Guid("70ae66f2-c809-4e4f-8915-bdcb406b7993")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFSourceReader
+    {
+        [PreserveSig]
+        int GetStreamSelection(uint dwStreamIndex, [MarshalAs(UnmanagedType.Bool)] out bool pfSelected);
+
+        [PreserveSig]
+        int SetStreamSelection(uint dwStreamIndex, [MarshalAs(UnmanagedType.Bool)] bool fSelected);
+
+        [PreserveSig]
+        int GetNativeMediaType(
+            uint dwStreamIndex,
+            uint dwMediaTypeIndex,
+            [MarshalAs(UnmanagedType.Interface)] out IMFMediaType? ppMediaType);
+
+        [PreserveSig]
+        int GetCurrentMediaType(
+            uint dwStreamIndex,
+            [MarshalAs(UnmanagedType.Interface)] out IMFMediaType? ppMediaType);
+
+        [PreserveSig]
+        int SetCurrentMediaType(
+            uint dwStreamIndex,
+            IntPtr pdwReserved,
+            [In, MarshalAs(UnmanagedType.Interface)] IMFMediaType pMediaType);
+
+        [PreserveSig]
+        int SetCurrentPosition([In] ref Guid guidTimeFormat, [In] ref PROPVARIANT varPosition);
+
+        [PreserveSig]
+        int ReadSample(
+            uint dwStreamIndex,
+            uint dwControlFlags,
+            out uint pdwActualStreamIndex,
+            out uint pdwStreamFlags,
+            out long pllTimestamp,
+            [MarshalAs(UnmanagedType.Interface)] out IMFSample? ppSample);
+
+        [PreserveSig]
+        int Flush(uint dwStreamIndex);
+
+        [PreserveSig]
+        int GetServiceForStream(
+            uint dwStreamIndex,
+            [In] ref Guid guidService,
+            [In] ref Guid riid,
+            [MarshalAs(UnmanagedType.IUnknown)] out object? ppvObject);
+
+        [PreserveSig]
+        int GetPresentationAttribute(
+            uint dwStreamIndex,
+            [In] ref Guid guidAttribute,
+            out PROPVARIANT pvarAttribute);
     }
 
     [ComImport]

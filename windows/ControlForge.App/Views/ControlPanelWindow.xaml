@@ -260,7 +260,41 @@
             </Grid>
 
             <!-- 主控面板视图 -->
-            <StackPanel x:Name="MainViewPanel" Grid.Row="1">
+            <ScrollViewer x:Name="MainViewScroll"
+                          Grid.Row="1"
+                          MaxHeight="560"
+                          VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="MainViewPanel" Margin="0,0,2,0">
+                <!-- 简体中文 OCR 语言包缺失引导条 -->
+                <Border Margin="0,0,0,8"
+                        Padding="9,7"
+                        CornerRadius="9"
+                        Background="#28F59E0B"
+                        BorderBrush="#66F59E0B"
+                        BorderThickness="1"
+                        Visibility="{Binding IsChineseOcrMissing, Converter={StaticResource BoolToVis}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="缺少简体中文离线 OCR 语言包，暂回退英文识别与窗口上下文"
+                                   Foreground="#FDE68A"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+                        <Button Grid.Column="1"
+                                Content="一键安装"
+                                Style="{StaticResource HeaderIconButtonStyle}"
+                                Background="#4DF59E0B"
+                                Foreground="#FEF3C7"
+                                Click="OnOpenRegionLanguageSettingsClick"
+                                ToolTip="打开 Windows 语言设置安装简体中文 OCR 功能包" />
+                    </Grid>
+                </Border>
+
                 <UniformGrid Columns="3" Margin="-4,0,-4,4">
                     <Button Style="{StaticResource ActionTileButtonStyle}" Click="OnScreenshotRegionClick">
                         <StackPanel HorizontalAlignment="Center">
@@ -300,35 +334,73 @@
                     </Button>
                 </UniformGrid>
 
-                <Button Margin="0,2,0,10"
-                        Padding="10,7"
-                        Background="#1CEF4444"
-                        BorderBrush="#40EF4444"
-                        BorderThickness="1"
-                        Foreground="#FCA5A5"
-                        Cursor="Hand"
-                        Click="OnEmergencyResetClick">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="9"
-                                    Padding="{TemplateBinding Padding}">
-                                <TextBlock Text="急救复位录屏（Alt+Shift+X）"
-                                           FontSize="12"
-                                           FontWeight="Medium"
-                                           HorizontalAlignment="Center" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#33EF4444" />
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
+                <Grid Margin="0,2,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0"
+                            Padding="10,7"
+                            Background="#1CEF4444"
+                            BorderBrush="#40EF4444"
+                            BorderThickness="1"
+                            Foreground="#FCA5A5"
+                            Cursor="Hand"
+                            Click="OnEmergencyResetClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        CornerRadius="9"
+                                        Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="急救复位录屏（Alt+Shift+X）"
+                                               FontSize="12"
+                                               FontWeight="Medium"
+                                               HorizontalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="#33EF4444" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button Grid.Column="2"
+                            Padding="12,7"
+                            Background="#1E38BDF8"
+                            BorderBrush="#4D38BDF8"
+                            BorderThickness="1"
+                            Foreground="#BAE6FD"
+                            Cursor="Hand"
+                            Click="OnOpenBatchOrganizerClick"
+                            ToolTip="打开旧文件离线分析与批量整理预览窗口">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        CornerRadius="9"
+                                        Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="批量整理旧文件"
+                                               FontSize="12"
+                                               FontWeight="Medium"
+                                               HorizontalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="#3338BDF8" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
 
                 <!-- 最近记录标题行 -->
                 <Grid Margin="2,2,2,6">
@@ -353,17 +425,18 @@
                         Background="#12FFFFFF"
                         BorderBrush="#1AFFFFFF"
                         BorderThickness="1"
-                        Padding="6">
+                        Padding="6"
+                        Margin="0,0,0,10">
                     <Grid>
                         <TextBlock Text="完成截屏或录屏后，这里会展示智能标题、分类徽章与内容日期"
                                    Foreground="#64748B"
                                    FontSize="11.5"
                                    TextAlignment="Center"
                                    TextWrapping="Wrap"
-                                   Margin="12,18"
+                                   Margin="12,16"
                                    Visibility="{Binding IsHistoryEmpty, Converter={StaticResource BoolToVis}}" />
 
-                        <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
                             <ItemsControl ItemsSource="{Binding History}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -430,6 +503,28 @@
                                                                 Visibility="{Binding IsImageRecord, Converter={StaticResource BoolToVis}}"
                                                                 Click="OnCopyHistoryItemClick"
                                                                 ToolTip="复制此图片到剪贴板" />
+                                                        <Button Content="重析"
+                                                                Tag="{Binding}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Margin="0,0,4,0"
+                                                                Click="OnReanalyzeHistoryItemClick"
+                                                                ToolTip="重新离线识别与智能命名" />
+                                                        <Button Content="{Binding BasketActionLabel}"
+                                                                Tag="{Binding}"
+                                                                Margin="0,0,4,0"
+                                                                Click="OnToggleHistoryBasketClick"
+                                                                ToolTip="加入或移出 AI Agent 素材篮">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource MiniRowButtonStyle}">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsInBasket}" Value="True">
+                                                                            <Setter Property="Background" Value="#3D8B5CF6" />
+                                                                            <Setter Property="Foreground" Value="#DDD6FE" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
+                                                        </Button>
                                                         <Button Content="定位"
                                                                 Tag="{Binding Path}"
                                                                 Style="{StaticResource MiniRowButtonStyle}"
@@ -445,7 +540,119 @@
                         </ScrollViewer>
                     </Grid>
                 </Border>
+
+                <!-- AI Agent 素材篮 -->
+                <Grid Margin="2,0,2,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding BasketCountText}"
+                               Foreground="#DDD6FE"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Content="清空"
+                            Style="{StaticResource HeaderIconButtonStyle}"
+                            Margin="0,0,6,0"
+                            Click="OnClearBasketClick" />
+                    <Button Grid.Column="2"
+                            Content="导出素材包"
+                            Style="{StaticResource HeaderIconButtonStyle}"
+                            Background="#3D8B5CF6"
+                            Foreground="#F5F3FF"
+                            Click="OnExportVideoBasketClick"
+                            ToolTip="打包为 Agent素材包 并复制 AI 指令到剪贴板" />
+                </Grid>
+
+                <Border CornerRadius="10"
+                        Background="#148B5CF6"
+                        BorderBrush="#2E8B5CF6"
+                        BorderThickness="1"
+                        Padding="6">
+                    <Grid>
+                        <TextBlock Text="点击上方文件行的「+素材篮」收集截图或录屏，支持排序、写备注与一键打包给 AI Agent"
+                                   Foreground="#94A3B8"
+                                   FontSize="11"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Margin="10,10"
+                                   Visibility="{Binding IsBasketEmpty, Converter={StaticResource BoolToVis}}" />
+
+                        <ScrollViewer MaxHeight="145" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding VideoBasket}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,2"
+                                                Padding="7,6"
+                                                CornerRadius="7"
+                                                Background="#18FFFFFF">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0"
+                                                            CornerRadius="4"
+                                                            Background="#338B5CF6"
+                                                            Padding="5,1"
+                                                            Margin="0,0,6,0"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding KindLabel}"
+                                                                   Foreground="#DDD6FE"
+                                                                   FontSize="10"
+                                                                   FontWeight="SemiBold" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding DisplayLabel}"
+                                                               Foreground="#F1F5F9"
+                                                               FontSize="11.5"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" />
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="6,0,0,0">
+                                                        <Button Content="↑"
+                                                                Tag="{Binding Id}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Margin="0,0,3,0"
+                                                                Click="OnMoveBasketItemUpClick"
+                                                                ToolTip="上移" />
+                                                        <Button Content="↓"
+                                                                Tag="{Binding Id}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Margin="0,0,3,0"
+                                                                Click="OnMoveBasketItemDownClick"
+                                                                ToolTip="下移" />
+                                                        <Button Content="×"
+                                                                Tag="{Binding Id}"
+                                                                Style="{StaticResource MiniRowButtonStyle}"
+                                                                Click="OnRemoveBasketItemClick"
+                                                                ToolTip="移出素材篮" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <TextBox Text="{Binding Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         Margin="0,4,0,0"
+                                                         Padding="6,3"
+                                                         Background="#1E293B"
+                                                         Foreground="#E2E8F0"
+                                                         BorderBrush="#334155"
+                                                         BorderThickness="1"
+                                                         FontSize="10.5"
+                                                         ToolTip="填写给 AI Agent 的该条素材说明备注" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
             </StackPanel>
+            </ScrollViewer>
 
             <!-- 设置页视图 -->
             <ScrollViewer x:Name="SettingsViewScroll"
@@ -489,6 +696,22 @@
                     <RadioButton x:Name="StyleDateFirstRadio" GroupName="NamingStyleGroup" Content="日期在前（2026-12-07_1430_分类_标题）" Style="{StaticResource DarkRadioStyle}" Click="OnNamingStyleClick" />
                     <RadioButton x:Name="StyleKindFirstRadio" GroupName="NamingStyleGroup" Content="类型在前（截屏_20261207_1430_分类_标题）" Style="{StaticResource DarkRadioStyle}" Click="OnNamingStyleClick" />
                     <RadioButton x:Name="StyleContentDateFirstRadio" GroupName="NamingStyleGroup" Content="优先内容日期（2026-11-28_发票_标题）" Style="{StaticResource DarkRadioStyle}" Click="OnNamingStyleClick" />
+
+                    <TextBlock Text="旧文件批量整理与 OCR 语言包" Foreground="#7DD3FC" FontSize="12" FontWeight="SemiBold" Margin="0,12,0,6" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                        <Button Content="打开批量整理旧文件窗口"
+                                Style="{StaticResource HeaderIconButtonStyle}"
+                                Background="#2838BDF8"
+                                Foreground="#E0F2FE"
+                                Margin="0,0,8,0"
+                                Click="OnOpenBatchOrganizerClick" />
+                        <Button Content="安装中文 OCR 语言包"
+                                Style="{StaticResource HeaderIconButtonStyle}"
+                                Background="#3CF59E0B"
+                                Foreground="#FEF3C7"
+                                Visibility="{Binding IsChineseOcrMissing, Converter={StaticResource BoolToVis}}"
+                                Click="OnOpenRegionLanguageSettingsClick" />
+                    </StackPanel>
 
                     <Grid Margin="0,12,0,6">
                         <Grid.ColumnDefinitions>
