@@ -314,7 +314,7 @@ final class FrozenCaptureOverlayController {
         guard !screens.isEmpty else { completion(nil); return }
 
         self.presetAction = presetAction
-        let windowRects = Self.collectVisibleWindowRects()
+        let windowRects = Self.collectVisibleWindowRects(screens: screens)
         var created: [(OverlayKeyWindow, FrozenCanvasView, NSScreen)] = []
         let mouseScreen = DisplayCoordinateMapper.screenContainingMouse()
         let mouseScreenID = DisplayCoordinateMapper.displayID(for: mouseScreen)
@@ -525,19 +525,33 @@ final class FrozenCaptureOverlayController {
         presetAction = nil
     }
 
-    private static func collectVisibleWindowRects() -> [CGRect] {
+    private static func collectVisibleWindowRects(screens: [NSScreen]) -> [CGRect] {
         guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         let selfPID = ProcessInfo.processInfo.processIdentifier
+        let ignoredOwners: Set<String> = [
+            "Dock", "程序坞", "Window Server", "Control Center", "控制中心",
+            "Wallpaper", "壁纸", "Notification Center", "通知中心", "Cua Driver",
+        ]
+        let screenSizes = screens.map { $0.frame.size }
         var rects: [CGRect] = []
         for info in rawList {
             if let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == selfPID { continue }
-            if let layer = info[kCGWindowLayer as String] as? Int, layer < 0 || layer > 24 { continue }
+            // 仅吸附普通应用窗口层（layer == 0），剔除 Dock(20) 全屏占位层与 Menubar(24) 等系统层
+            if let layer = info[kCGWindowLayer as String] as? Int, layer != 0 { continue }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            if let onscreen = info[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
+            let owner = (info[kCGWindowOwnerName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if ignoredOwners.contains(owner) { continue }
             guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: boundsDict),
                   r.width >= 24, r.height >= 24 else { continue }
+            // 剔除覆盖整屏的无标题透明覆盖窗，防止误把整屏当作可吸附窗口
+            let title = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.isEmpty && screenSizes.contains(where: { r.width >= $0.width - 2 && r.height >= $0.height - 2 }) {
+                continue
+            }
             rects.append(r)
         }
         return rects
@@ -626,6 +640,13 @@ private final class FrozenOverlayDrawView: NSView {
     }
 }
 
+private final class FrozenToolbarContainerView: NSVisualEffectView {
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) {}
+}
+
 private final class FrozenCanvasView: NSView {
     let frozenImage: CGImage
     private let snapWindowRects: [NSRect]
@@ -646,9 +667,10 @@ private final class FrozenCanvasView: NSView {
     private var dragInitialRect: NSRect = .zero
     private var activeHandle: ResizeHandle?
     private var isMovingSelection = false
+    private var reselectPreviousRect: NSRect?
     private var lastPickedHex: String?
 
-    private var toolbarContainer: NSVisualEffectView?
+    private var toolbarContainer: FrozenToolbarContainerView?
 
     var isSelectionLockedOrDragging: Bool { stage != .hovering }
 
@@ -715,6 +737,7 @@ private final class FrozenCanvasView: NSView {
         selectionRect = .zero
         activeHandle = nil
         isMovingSelection = false
+        reselectPreviousRect = nil
         teardownToolbar()
         redrawOverlay()
     }
@@ -734,6 +757,7 @@ private final class FrozenCanvasView: NSView {
         if stage == .locked {
             stage = .hovering
             selectionRect = .zero
+            reselectPreviousRect = nil
             teardownToolbar()
             let p = convert(event.locationInWindow, from: nil)
             updateHoverCursor(at: p)
@@ -746,6 +770,9 @@ private final class FrozenCanvasView: NSView {
         window?.makeKey()
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
+        if let bar = toolbarContainer, !bar.isHidden, bar.frame.contains(p) {
+            return
+        }
         cursorPoint = p
         onDidStartInteraction?()
 
@@ -771,12 +798,18 @@ private final class FrozenCanvasView: NSView {
                 redrawOverlay()
                 return
             }
-            // 点击锁定选区外：重新框选
-            teardownToolbar()
+            // 点击锁定选区外：暂存原选区，只有真正拖出新框时才替换，防止轻点误吸附全屏/大窗
+            reselectPreviousRect = selectionRect
+            toolbarContainer?.isHidden = true
             stage = .hovering
             selectionRect = .zero
+            hoveredWindowRect = nil
+            dragStartPoint = p
+            redrawOverlay()
+            return
         }
 
+        reselectPreviousRect = nil
         dragStartPoint = p
         hoveredWindowRect = snapWindowRects.first(where: { $0.contains(p) })
         redrawOverlay()
@@ -840,6 +873,14 @@ private final class FrozenCanvasView: NSView {
 
         defer { dragStartPoint = nil }
         if stage == .hovering {
+            if let prev = reselectPreviousRect {
+                reselectPreviousRect = nil
+                selectionRect = prev
+                stage = .locked
+                layoutAndShowToolbar()
+                redrawOverlay()
+                return
+            }
             if let snap = hoveredWindowRect, snap.width >= 8, snap.height >= 8 {
                 if let preset = presetAction {
                     onCompleteAction?(preset, snap, lastPickedHex)
@@ -858,10 +899,16 @@ private final class FrozenCanvasView: NSView {
 
         if stage == .dragging {
             if selectionRect.width >= 8, selectionRect.height >= 8 {
+                reselectPreviousRect = nil
                 if let preset = presetAction {
                     onCompleteAction?(preset, selectionRect, lastPickedHex)
                     return
                 }
+                stage = .locked
+                layoutAndShowToolbar()
+            } else if let prev = reselectPreviousRect {
+                reselectPreviousRect = nil
+                selectionRect = prev
                 stage = .locked
                 layoutAndShowToolbar()
             } else {
@@ -938,11 +985,11 @@ private final class FrozenCanvasView: NSView {
     // MARK: - 贴边万能分流工具栏
 
     private func layoutAndShowToolbar() {
-        let bar: NSVisualEffectView
+        let bar: FrozenToolbarContainerView
         if let existing = toolbarContainer {
             bar = existing
         } else {
-            let v = NSVisualEffectView(frame: .zero)
+            let v = FrozenToolbarContainerView(frame: .zero)
             v.material = .hudWindow
             v.blendingMode = .withinWindow
             v.state = .active
