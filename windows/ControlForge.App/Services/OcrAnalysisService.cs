@@ -1097,7 +1097,7 @@ public sealed class OcrAnalysisService : IDisposable
             Marshal.Copy(srcPtr, rowTemp, 0, dstStride);
 
             int dstBase = dstRow * dstStride;
-            Buffer.BlockCopy(rowTemp, 0, output, dstBase, dstStride);
+            System.Buffer.BlockCopy(rowTemp, 0, output, dstBase, dstStride);
             for (int px = 3; px < dstStride; px += 4)
             {
                 output[dstBase + px] = 0xFF;
@@ -1181,7 +1181,7 @@ public sealed class OcrAnalysisService : IDisposable
         var packed = new byte[tightStride * height];
         for (int y = 0; y < height; y++)
         {
-            Buffer.BlockCopy(pixels, y * stride, packed, y * tightStride, tightStride);
+            System.Buffer.BlockCopy(pixels, y * stride, packed, y * tightStride, tightStride);
         }
         return packed;
     }
