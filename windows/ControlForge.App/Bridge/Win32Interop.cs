@@ -93,15 +93,29 @@ public static class Win32Interop
     public const uint DWMWA_CLOAKED = 14;
 
     public const int GWL_EXSTYLE = -20;
+    public const long WS_EX_TRANSPARENT = 0x00000020L;
     public const long WS_EX_TOOLWINDOW = 0x00000080L;
+    public const long WS_EX_NOACTIVATE = 0x08000000L;
+
+    public const uint WDA_NONE = 0x00000000;
+    public const uint WDA_MONITOR = 0x00000001;
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+    public const uint CURSOR_SHOWING = 0x00000001;
+    public const uint DI_MASK = 0x0001;
+    public const uint DI_IMAGE = 0x0002;
+    public const uint DI_NORMAL = 0x0003;
 
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     public const int WM_DPICHANGED = 0x02E0;
 
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -214,6 +228,15 @@ public static class Win32Interop
         public IntPtr hbmColor;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO
+    {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
     // MARK: - DllImport 声明
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
@@ -315,6 +338,9 @@ public static class Win32Interop
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    public static extern IntPtr MonitorFromRect(ref RECT lprc, uint dwFlags);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
@@ -386,6 +412,45 @@ public static class Win32Interop
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
 
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern int SetWindowLongW(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DrawIconEx(
+        IntPtr hdc,
+        int xLeft,
+        int yTop,
+        IntPtr hIcon,
+        int cxWidth,
+        int cyWidth,
+        uint istepIfAniCur,
+        IntPtr hbrFlickerFreeDraw,
+        uint diFlags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryPerformanceCounter(out long lpPerformanceCount);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryPerformanceFrequency(out long lpFrequency);
+
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     public static extern int DwmGetWindowAttribute(
         IntPtr hwnd,
@@ -452,6 +517,16 @@ public static class Win32Interop
         return IntPtr.Size == 8
             ? GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64()
             : GetWindowLongW(hwnd, GWL_EXSTYLE);
+    }
+
+    /// <summary>
+    /// 兼容 32/64 位进程安全写入窗口扩展样式。
+    /// </summary>
+    public static long SetWindowExStyle(IntPtr hwnd, long exStyle)
+    {
+        return IntPtr.Size == 8
+            ? SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle)).ToInt64()
+            : SetWindowLongW(hwnd, GWL_EXSTYLE, unchecked((int)exStyle));
     }
 
     // MARK: - 高层安全辅助方法

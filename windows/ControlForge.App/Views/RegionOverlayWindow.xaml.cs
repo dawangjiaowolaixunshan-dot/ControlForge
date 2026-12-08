@@ -38,6 +38,7 @@ public partial class RegionOverlayWindow : Window
     private readonly BitmapSource _fullSnapshot;
     private readonly PixelRect _virtualBounds;
     private readonly IReadOnlyList<WindowInfo> _windows;
+    private readonly string _regionIdlePrompt;
 
     private HwndSource? _hwndSource;
     private bool _isDragging;
@@ -51,12 +52,16 @@ public partial class RegionOverlayWindow : Window
         OverlayCaptureMode mode,
         BitmapSource fullSnapshot,
         PixelRect virtualBounds,
-        IReadOnlyList<WindowInfo>? windows = null)
+        IReadOnlyList<WindowInfo>? windows = null,
+        string? regionIdlePrompt = null)
     {
         _mode = mode;
         _fullSnapshot = fullSnapshot ?? throw new ArgumentNullException(nameof(fullSnapshot));
         _virtualBounds = virtualBounds;
         _windows = windows ?? [];
+        _regionIdlePrompt = string.IsNullOrWhiteSpace(regionIdlePrompt)
+            ? "拖拽框选截图区域 · Esc 或右键取消"
+            : regionIdlePrompt;
 
         InitializeComponent();
 
@@ -310,7 +315,7 @@ public partial class RegionOverlayWindow : Window
             CrosshairV.Visibility = Visibility.Visible;
         }
 
-        ShowBadgeNearPhysicalPoint(physX, physY, "拖拽框选截图区域 · Esc 或右键取消");
+        ShowBadgeNearPhysicalPoint(physX, physY, _regionIdlePrompt);
     }
 
     private void UpdateRegionDraggingVisual(PixelRect physRect)

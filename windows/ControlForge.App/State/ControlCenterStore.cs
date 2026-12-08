@@ -17,6 +17,9 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
     private readonly RustCoreBridge _bridge;
     private AppConfig _config = new();
     private RecorderStateSnapshot _recorder = new();
+    private RecordingPhase _recordingPhase = RecordingPhase.Idle;
+    private string _recordingMode = string.Empty;
+    private ulong _recordingElapsedSecs;
     private string _statusMessage = "已就绪 · 空闲常驻";
     private bool _isBusy;
 
@@ -57,8 +60,7 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
             {
                 _recorder = value;
                 OnPropertyChanged();
-                OnPropertyChanged(nameof(IsRecording));
-                OnPropertyChanged(nameof(RecorderSummaryText));
+                RaiseRecordingStatePropertiesChanged();
             }
         }
     }
@@ -89,7 +91,46 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
         }
     }
 
-    public bool IsRecording => string.Equals(Recorder.Phase, "recording", StringComparison.OrdinalIgnoreCase);
+    public RecordingPhase RecordingPhase => _recordingPhase;
+
+    public bool IsRecording =>
+        _recordingPhase == RecordingPhase.Recording
+        || string.Equals(Recorder.Phase, "recording", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsStoppingRecording => _recordingPhase == RecordingPhase.Stopping;
+
+    public string RecordingMode => _recordingMode;
+
+    public ulong RecordingElapsedSecs => _recordingElapsedSecs;
+
+    public string RecordingElapsedText => RecordingHudLayout.FormatElapsedTime(_recordingElapsedSecs);
+
+    public string RecordingModeLabel => _recordingMode switch
+    {
+        "region" => "选区录屏",
+        "fullscreen" => "全屏录屏",
+        _ => "空闲"
+    };
+
+    public bool IsFullscreenRecording =>
+        IsRecording && string.Equals(_recordingMode, "fullscreen", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsRegionRecording =>
+        IsRecording && string.Equals(_recordingMode, "region", StringComparison.OrdinalIgnoreCase);
+
+    public string FullscreenRecordButtonTitle =>
+        IsFullscreenRecording
+            ? $"停止全屏 {RecordingElapsedText}"
+            : (IsStoppingRecording && string.Equals(_recordingMode, "fullscreen", StringComparison.OrdinalIgnoreCase)
+                ? "正在停录..."
+                : "全屏录屏");
+
+    public string RegionRecordButtonTitle =>
+        IsRegionRecording
+            ? $"停止选区 {RecordingElapsedText}"
+            : (IsStoppingRecording && string.Equals(_recordingMode, "region", StringComparison.OrdinalIgnoreCase)
+                ? "正在停录..."
+                : "选区录屏");
 
     public bool IsHistoryEmpty => History.Count == 0;
 
@@ -99,9 +140,43 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
 
     public string NamingStyle => Config.NamingStyle;
 
-    public string RecorderSummaryText => IsRecording
-        ? $"正在录屏 · {Recorder.ElapsedSecs} 秒"
-        : "空闲就绪 · 零后台轮询";
+    public string RecorderSummaryText
+    {
+        get
+        {
+            if (IsStoppingRecording)
+            {
+                return "正在收尾保存 MP4...";
+            }
+
+            if (IsRecording)
+            {
+                ulong secs = _recordingPhase == RecordingPhase.Recording
+                    ? _recordingElapsedSecs
+                    : Recorder.ElapsedSecs;
+                string label = string.IsNullOrWhiteSpace(_recordingMode) ? "正在录屏" : RecordingModeLabel;
+                return $"{label} · {RecordingHudLayout.FormatElapsedTime(secs)}";
+            }
+
+            return "空闲就绪 · 零后台轮询";
+        }
+    }
+
+    public void UpdateRecordingLiveState(RecordingPhase phase, string mode, ulong elapsedSecs)
+    {
+        bool changed = _recordingPhase != phase
+            || !string.Equals(_recordingMode, mode, StringComparison.Ordinal)
+            || _recordingElapsedSecs != elapsedSecs;
+        if (!changed)
+        {
+            return;
+        }
+
+        _recordingPhase = phase;
+        _recordingMode = mode ?? string.Empty;
+        _recordingElapsedSecs = elapsedSecs;
+        RaiseRecordingStatePropertiesChanged();
+    }
 
     public void Initialize()
     {
@@ -321,6 +396,22 @@ public sealed class ControlCenterStore : INotifyPropertyChanged
 
         OnPropertyChanged(nameof(IsHistoryEmpty));
         OnPropertyChanged(nameof(HistoryCountText));
+    }
+
+    private void RaiseRecordingStatePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(RecordingPhase));
+        OnPropertyChanged(nameof(IsRecording));
+        OnPropertyChanged(nameof(IsStoppingRecording));
+        OnPropertyChanged(nameof(RecordingMode));
+        OnPropertyChanged(nameof(RecordingElapsedSecs));
+        OnPropertyChanged(nameof(RecordingElapsedText));
+        OnPropertyChanged(nameof(RecordingModeLabel));
+        OnPropertyChanged(nameof(IsFullscreenRecording));
+        OnPropertyChanged(nameof(IsRegionRecording));
+        OnPropertyChanged(nameof(FullscreenRecordButtonTitle));
+        OnPropertyChanged(nameof(RegionRecordButtonTitle));
+        OnPropertyChanged(nameof(RecorderSummaryText));
     }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)

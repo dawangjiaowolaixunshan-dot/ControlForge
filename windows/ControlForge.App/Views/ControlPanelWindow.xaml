@@ -79,6 +79,80 @@
             </Setter>
         </Style>
 
+        <Style x:Key="FullscreenRecordTileStyle" TargetType="Button">
+            <Setter Property="Background" Value="#18FFFFFF" />
+            <Setter Property="Foreground" Value="#F8FAFC" />
+            <Setter Property="BorderBrush" Value="#24FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,10" />
+            <Setter Property="Margin" Value="4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2838BDF8" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#7038BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3C38BDF8" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsFullscreenRecording}" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3CEF4444" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#CCEF4444" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="RegionRecordTileStyle" TargetType="Button">
+            <Setter Property="Background" Value="#18FFFFFF" />
+            <Setter Property="Foreground" Value="#F8FAFC" />
+            <Setter Property="BorderBrush" Value="#24FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,10" />
+            <Setter Property="Margin" Value="4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2838BDF8" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#7038BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3C38BDF8" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsRegionRecording}" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3CEF4444" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#CCEF4444" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="DarkCheckBoxStyle" TargetType="CheckBox">
             <Setter Property="Foreground" Value="#E2E8F0" />
             <Setter Property="FontSize" Value="12.5" />
@@ -206,15 +280,15 @@
                             <TextBlock Text="智能去阴影" FontSize="10.5" Foreground="#94A3B8" Margin="0,2,0,0" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource ActionTileButtonStyle}" Click="OnRecordFullscreenClick">
+                    <Button Style="{StaticResource FullscreenRecordTileStyle}" Click="OnRecordFullscreenClick">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="全屏录屏" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding FullscreenRecordButtonTitle}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
                             <TextBlock Text="Alt+Shift+5" FontSize="10.5" Foreground="#94A3B8" Margin="0,2,0,0" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource ActionTileButtonStyle}" Click="OnRecordRegionClick">
+                    <Button Style="{StaticResource RegionRecordTileStyle}" Click="OnRecordRegionClick">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="选区录屏" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding RegionRecordButtonTitle}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
                             <TextBlock Text="Alt+Shift+6" FontSize="10.5" Foreground="#94A3B8" Margin="0,2,0,0" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -487,8 +561,18 @@
                          Width="7"
                          Height="7"
                          Margin="0,0,7,0"
-                         VerticalAlignment="Center"
-                         Fill="#34D399" />
+                         VerticalAlignment="Center">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="#34D399" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRecording}" Value="True">
+                                    <Setter Property="Fill" Value="#EF4444" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Ellipse.Style>
+                </Ellipse>
                 <TextBlock Grid.Column="1"
                            Text="{Binding StatusMessage}"
                            Foreground="#94A3B8"

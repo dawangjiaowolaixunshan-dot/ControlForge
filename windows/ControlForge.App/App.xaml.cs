@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ControlForge.App.Services;
 using ControlForge.App.State;
@@ -20,9 +21,12 @@ public partial class App : Application
     private TrayService? _trayService;
     private HotKeyService? _hotKeyService;
     private ScreenshotService? _screenshotService;
+    private RecordingService? _recordingService;
+    private RecordingHudWindow? _recordingHud;
     private FeedbackHudWindow? _feedbackHud;
     private ControlPanelWindow? _controlPanel;
     private bool _isCapturingScreenshot;
+    private bool _isTogglingRecording;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -48,8 +52,10 @@ public partial class App : Application
             _store.Initialize();
 
             _feedbackHud = new FeedbackHudWindow();
+            _recordingHud = new RecordingHudWindow();
             _hotKeyService = new HotKeyService();
             _screenshotService = new ScreenshotService(_store);
+            _recordingService = new RecordingService(_store);
             _controlPanel = new ControlPanelWindow(_store, _hotKeyService, _feedbackHud);
             _trayService = new TrayService();
 
@@ -108,6 +114,18 @@ public partial class App : Application
             _controlPanel.ActionTriggered += HandleAction;
             _controlPanel.WindowScreenshotRequested += () => _ = ExecuteScreenshotAsync("window");
         }
+
+        if (_recordingService is not null)
+        {
+            _recordingService.StateChanged += OnRecordingStateChanged;
+            _recordingService.UnexpectedStop += OnRecordingUnexpectedStop;
+        }
+
+        if (_recordingHud is not null)
+        {
+            _recordingHud.StopRequested += () => _ = StopRecordingAsync();
+            _recordingHud.EmergencyResetRequested += () => HandleAction(HotKeyAction.EmergencyReset);
+        }
     }
 
     private void HandleAction(HotKeyAction action)
@@ -127,18 +145,15 @@ public partial class App : Application
                 break;
 
             case HotKeyAction.ToggleRecordFullscreen:
-                ShowStageHint("全屏录屏", "将在 M4 阶段接入 WGC + Media Foundation 录屏与系统内录");
+                _ = ToggleRecordingAsync("fullscreen");
                 break;
 
             case HotKeyAction.ToggleRecordRegion:
-                ShowStageHint("选区录屏", "将在 M4 阶段接入选区红框录屏与悬浮停录胶囊");
+                _ = ToggleRecordingAsync("region");
                 break;
 
             case HotKeyAction.EmergencyReset:
-                _trayService?.SetRecordingState(false);
-                _store?.RefreshLight();
-                _store?.SetStatus("急救复位完成：当前无活跃录屏，状态已确认空闲");
-                _feedbackHud?.ShowMessage("急救复位完成", "当前无阻塞录屏会话，状态已确认处于空闲");
+                ExecuteEmergencyReset();
                 break;
 
             case HotKeyAction.OcrRegion:
@@ -206,6 +221,254 @@ public partial class App : Application
         }
     }
 
+    private async Task ToggleRecordingAsync(string requestedMode)
+    {
+        if (_isTogglingRecording || _isCapturingScreenshot || _recordingService is null || _store is null)
+        {
+            return;
+        }
+
+        RecordingPhase currentPhase = _recordingService.Phase;
+        if (currentPhase == RecordingPhase.Recording)
+        {
+            await StopRecordingAsync();
+            return;
+        }
+
+        if (currentPhase == RecordingPhase.Stopping)
+        {
+            _store.SetStatus("正在停录收尾，请稍候；如卡住可按 Alt+Shift+X 急救复位");
+            return;
+        }
+
+        _isTogglingRecording = true;
+        try
+        {
+            if (_controlPanel?.IsVisible == true)
+            {
+                _controlPanel.HidePanel();
+                await Task.Delay(80);
+            }
+
+            var snapshotProvider = new GdiScreenSnapshotProvider();
+            PixelRect targetRegion;
+            PixelRect screenBounds;
+
+            if (string.Equals(requestedMode, "region", StringComparison.OrdinalIgnoreCase))
+            {
+                PixelRect virtualBounds = snapshotProvider.GetVirtualScreenBounds();
+                BitmapSource fullSnapshot = snapshotProvider.CaptureBounds(virtualBounds);
+
+                var overlay = new RegionOverlayWindow(
+                    OverlayCaptureMode.Region,
+                    fullSnapshot,
+                    virtualBounds,
+                    windows: null,
+                    regionIdlePrompt: "拖拽框选录屏区域 · Esc 或右键取消");
+                bool? confirmed = overlay.ShowDialog();
+                OverlaySelectionResult? selection = confirmed == true ? overlay.Result : null;
+                if (selection is null)
+                {
+                    _store.SetStatus("已取消选区录屏");
+                    return;
+                }
+
+                PixelRect aligned = RecordingGeometry.AlignEvenSize(selection.GlobalPhysicalBounds, virtualBounds);
+                if (aligned.IsEmpty)
+                {
+                    _store.SetStatus("录屏选区过小（宽高均须至少 16 像素）");
+                    _feedbackHud?.ShowMessage("选区过小", "录屏区域宽高均须至少 16 像素", isError: true);
+                    return;
+                }
+
+                targetRegion = aligned;
+                screenBounds = virtualBounds;
+            }
+            else
+            {
+                PixelRect monitorBounds = snapshotProvider.GetActiveMonitorBounds();
+                PixelRect aligned = RecordingGeometry.AlignEvenSize(monitorBounds, monitorBounds);
+                if (aligned.IsEmpty)
+                {
+                    _store.SetStatus("无法获取有效全屏录屏范围");
+                    _feedbackHud?.ShowMessage("全屏录屏失败", "无法获取有效显示器尺寸", isError: true);
+                    return;
+                }
+
+                targetRegion = aligned;
+                screenBounds = monitorBounds;
+            }
+
+            RecordingSessionResult startResult = _recordingService.StartRecording(
+                requestedMode,
+                targetRegion,
+                screenBounds);
+
+            if (!startResult.Ok)
+            {
+                _trayService?.SetRecordingState(false);
+                _store.SetStatus(startResult.Message);
+                _feedbackHud?.ShowMessage("启动录屏失败", startResult.Message, isError: true);
+                return;
+            }
+
+            bool isRegion = string.Equals(requestedMode, "region", StringComparison.OrdinalIgnoreCase);
+            HotKeyAction stopAction = isRegion
+                ? HotKeyAction.ToggleRecordRegion
+                : HotKeyAction.ToggleRecordFullscreen;
+            string stopShortcut = _hotKeyService?.Bindings.GetBinding(stopAction).ShortcutText
+                ?? (isRegion ? "Alt + Shift + 6" : "Alt + Shift + 5");
+
+            _recordingHud?.ShowHud(isRegion, targetRegion, stopShortcut);
+            _trayService?.SetRecordingState(true, 0);
+            _store.SetStatus(startResult.Message);
+        }
+        catch (Exception ex)
+        {
+            _trayService?.SetRecordingState(false);
+            _recordingHud?.HideHud();
+            _store.SetStatus($"启动录屏出错：{ex.Message}");
+            _feedbackHud?.ShowMessage("录屏异常", ex.Message, isError: true);
+        }
+        finally
+        {
+            _isTogglingRecording = false;
+        }
+    }
+
+    private async Task StopRecordingAsync()
+    {
+        if (_isTogglingRecording || _recordingService is null || _store is null)
+        {
+            return;
+        }
+
+        _isTogglingRecording = true;
+        try
+        {
+            _recordingHud?.UpdateElapsed(_recordingService.ElapsedSecs, isStopping: true);
+            RecordingSessionResult result = await _recordingService.StopAsync();
+
+            _recordingHud?.HideHud();
+            _trayService?.SetRecordingState(false);
+            _store.UpdateRecordingLiveState(RecordingPhase.Idle, string.Empty, 0);
+
+            if (result.Cancelled)
+            {
+                _store.SetStatus(result.Message);
+                return;
+            }
+
+            if (result.Ok && !string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                _ = _store.RegisterCaptureRecord(
+                    "recording",
+                    result.Mode,
+                    result.FilePath,
+                    (long)result.DurationSecs);
+
+                string fileName = Path.GetFileName(result.FilePath);
+                string durText = RecordingHudLayout.FormatElapsedTime(result.DurationSecs);
+                string title = $"录屏已保存（{durText}）";
+                _store.SetStatus($"{title} · {fileName}");
+                _feedbackHud?.ShowMessage(title, fileName);
+            }
+            else
+            {
+                _store.SetStatus(result.Message);
+                _feedbackHud?.ShowMessage(
+                    result.ForcedReset ? "停录超时已强制复位" : "录屏保存失败",
+                    result.Message,
+                    isError: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            _recordingHud?.HideHud();
+            _trayService?.SetRecordingState(false);
+            _store.SetStatus($"停止录屏异常：{ex.Message}");
+            _feedbackHud?.ShowMessage("停录异常", ex.Message, isError: true);
+        }
+        finally
+        {
+            _isTogglingRecording = false;
+        }
+    }
+
+    private void ExecuteEmergencyReset()
+    {
+        RecordingSessionResult resetResult = _recordingService?.EmergencyReset()
+            ?? new RecordingSessionResult(true, false, "当前无活跃录屏，状态已确认空闲", null, string.Empty, 0, false, null);
+
+        _recordingHud?.HideHud();
+        _trayService?.SetRecordingState(false);
+        _store?.UpdateRecordingLiveState(RecordingPhase.Idle, string.Empty, 0);
+        _store?.RefreshLight();
+        _store?.SetStatus(resetResult.Message);
+        _feedbackHud?.ShowMessage("急救复位完成", resetResult.Message);
+    }
+
+    private void OnRecordingStateChanged(RecordingStatusSnapshot snapshot)
+    {
+        if (Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        void Apply()
+        {
+            _store?.UpdateRecordingLiveState(snapshot.Phase, snapshot.Mode, snapshot.ElapsedSecs);
+            if (snapshot.Phase == RecordingPhase.Recording)
+            {
+                _trayService?.SetRecordingState(true, snapshot.ElapsedSecs);
+                _recordingHud?.UpdateElapsed(snapshot.ElapsedSecs, isStopping: false);
+            }
+            else if (snapshot.Phase == RecordingPhase.Stopping)
+            {
+                _recordingHud?.UpdateElapsed(snapshot.ElapsedSecs, isStopping: true);
+            }
+            else
+            {
+                _trayService?.SetRecordingState(false);
+            }
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            _ = Dispatcher.BeginInvoke((Action)Apply);
+        }
+    }
+
+    private void OnRecordingUnexpectedStop(RecordingSessionResult result)
+    {
+        if (Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        void Apply()
+        {
+            _recordingHud?.HideHud();
+            _trayService?.SetRecordingState(false);
+            _store?.UpdateRecordingLiveState(RecordingPhase.Idle, string.Empty, 0);
+            _store?.SetStatus(result.Message);
+            _feedbackHud?.ShowMessage("录屏异常已自动复位", result.Message, isError: true);
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            _ = Dispatcher.BeginInvoke((Action)Apply);
+        }
+    }
+
     private void ShowStageHint(string title, string detail)
     {
         _store?.SetStatus($"{title}：{detail}");
@@ -220,6 +483,20 @@ public partial class App : Application
 
     private void CleanupResources()
     {
+        if (_recordingService is not null)
+        {
+            _recordingService.StateChanged -= OnRecordingStateChanged;
+            _recordingService.UnexpectedStop -= OnRecordingUnexpectedStop;
+            _recordingService.Dispose();
+            _recordingService = null;
+        }
+
+        if (_recordingHud is not null)
+        {
+            _recordingHud.Close();
+            _recordingHud = null;
+        }
+
         _hotKeyService?.Dispose();
         _hotKeyService = null;
 
