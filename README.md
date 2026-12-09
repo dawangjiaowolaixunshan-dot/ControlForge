@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml">
-    <img alt="CI" src="https://github.com/dawangjiaowolaixunshan-dot/ControlForge/actions/workflows/ci.yml/badge.svg" />
+  <a href="https://github.com/dawangjiaowolaixunshan-dot/PrismCap/actions/workflows/ci.yml">
+    <img alt="CI" src="https://github.com/dawangjiaowolaixunshan-dot/PrismCap/actions/workflows/ci.yml/badge.svg" />
   </a>
   <img alt="Version" src="https://img.shields.io/badge/Version-v0.6.1-blue" />
   <img alt="macOS" src="https://img.shields.io/badge/macOS-14%2B%20(Apple%20Silicon)-111827" />
@@ -100,7 +100,7 @@
 PrismCap（棱影）坚持 **核心与双端源码 100% MIT 开源**，你可以放心审计每一行代码，也可以按需选择最适合你的获取方式：
 
 1. **开发者免费自编译 / GitHub Release 体验（永久免费）**
-   - 直接克隆本仓库按下方步骤本地编译，或前往 [GitHub Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 下载社区构建压缩包（含完整功能、无任何水印或功能锁）。
+   - 直接克隆本仓库按下方步骤本地编译，或前往 [GitHub Releases](https://github.com/dawangjiaowolaixunshan-dot/PrismCap/releases) 下载社区构建压缩包（含完整功能、无任何水印或功能锁）。
 2. **官方签名公证「一键省心安装包」（推荐给不想折腾命令行的小白与支持者 · 计划定价 $5～$9 / ¥29 一次性买断）**
    - 为希望双击即用、免去苹果未签名拦截（`xattr`）与环境配置折腾的朋友准备：提供 Apple Developer 官方签名公证（Notarized）安装包与后续更新通道，同时作为对独立开源作者的直接鼓励。
 
@@ -126,7 +126,7 @@ PrismCap（棱影）坚持 **核心与双端源码 100% MIT 开源**，你可以
 ### macOS 14+（Apple Silicon）
 
 - **方式一：下载 Release 压缩包**
-  1. 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 下载 `PrismCap-<tag>-macos-arm64.zip` 并解压。
+  1. 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/PrismCap/releases) 下载 `PrismCap-<tag>-macos-arm64.zip` 并解压。
   2. 将 `棱影.app` 拖入 `/Applications` 或 `~/Applications` 后双击打开。
   3. 社区自签名构建首次打开如遇安全提示，可在终端执行一次：
      ```sh
@@ -145,7 +145,7 @@ PrismCap（棱影）坚持 **核心与双端源码 100% MIT 开源**，你可以
 ### Windows 10 2004+ / Windows 11（x64）
 
 - **方式一：下载 Release 便携包**
-  - 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/ControlForge/releases) 下载 `ControlForge-win-x64-standalone.zip`（零前置依赖，解压双击即用）或 `ControlForge-win-x64-portable.zip`（需 `.NET 8 Desktop Runtime`）。
+  - 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/PrismCap/releases) 下载 `ControlForge-win-x64-standalone.zip`（零前置依赖，解压双击即用）或 `ControlForge-win-x64-portable.zip`（需 `.NET 8 Desktop Runtime`）。
 - **方式二：从源码编译与测试**（需 Rust MSVC 工具链与 `.NET 8 SDK`）：
   ```powershell
   cargo test --target x86_64-pc-windows-msvc
