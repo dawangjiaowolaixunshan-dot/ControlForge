@@ -34,6 +34,9 @@ fi
 if [ -f "$PWD/assets/prismcap-menubar@2x.png" ]; then
     cp "$PWD/assets/prismcap-menubar@2x.png" "$APP/Contents/Resources/MenuBarIcon@2x.png"
 fi
+if [ -f "$PWD/assets/prismcap-cat-transparent.png" ]; then
+    cp "$PWD/assets/prismcap-cat-transparent.png" "$APP/Contents/Resources/HeaderCatIcon.png"
+fi
 
 echo "[3/5] 编译并链接原生 Swift 控制中心..."
 xcrun swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 \

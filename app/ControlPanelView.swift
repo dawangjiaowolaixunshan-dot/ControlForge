@@ -71,7 +71,14 @@ struct ControlPanelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            if let appIcon = NSApp.applicationIconImage {
+            if let catIcon = Bundle.main.image(forResource: "HeaderCatIcon") {
+                Image(nsImage: catIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 32, height: 32)
+                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+            } else if let appIcon = NSApp.applicationIconImage {
                 Image(nsImage: appIcon)
                     .resizable()
                     .interpolation(.high)
