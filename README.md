@@ -145,7 +145,7 @@ PrismCap（棱影）坚持 **核心与双端源码 100% MIT 开源**，你可以
 ### Windows 10 2004+ / Windows 11（x64）
 
 - **方式一：下载 Release 便携包**
-  - 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/PrismCap/releases) 下载 `ControlForge-win-x64-standalone.zip`（零前置依赖，解压双击即用）或 `ControlForge-win-x64-portable.zip`（需 `.NET 8 Desktop Runtime`）。
+  - 前往 [Releases](https://github.com/dawangjiaowolaixunshan-dot/PrismCap/releases) 下载 `PrismCap-<tag>-win-x64-standalone.zip`（零前置依赖，解压双击即用）或 `PrismCap-<tag>-win-x64-portable.zip`（需 `.NET 8 Desktop Runtime`）。
 - **方式二：从源码编译与测试**（需 Rust MSVC 工具链与 `.NET 8 SDK`）：
   ```powershell
   cargo test --target x86_64-pc-windows-msvc

@@ -113,11 +113,12 @@ jobs:
       - name: Publish Portable & Standalone Windows x64 packages
         shell: pwsh
         run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { 'dev' }
           $dll = 'target/x86_64-pc-windows-msvc/release/controlforge_core.dll'
-          $portableDir = 'dist/ControlForge-win-x64-portable'
-          $standaloneDir = 'dist/ControlForge-win-x64-standalone'
-          $portableZip = 'dist/ControlForge-win-x64-portable.zip'
-          $standaloneZip = 'dist/ControlForge-win-x64-standalone.zip'
+          $portableDir = "dist/PrismCap-$tag-win-x64-portable"
+          $standaloneDir = "dist/PrismCap-$tag-win-x64-standalone"
+          $portableZip = "dist/PrismCap-$tag-win-x64-portable.zip"
+          $standaloneZip = "dist/PrismCap-$tag-win-x64-standalone.zip"
           $sumsFile = 'dist/SHA256SUMS.txt'
 
           if (Test-Path -LiteralPath 'dist') {
@@ -171,8 +172,8 @@ jobs:
         with:
           name: controlforge-windows-x64
           path: |
-            dist/ControlForge-win-x64-portable.zip
-            dist/ControlForge-win-x64-standalone.zip
+            dist/PrismCap-*-win-x64-portable.zip
+            dist/PrismCap-*-win-x64-standalone.zip
             dist/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error
@@ -229,8 +230,8 @@ jobs:
 
           ### 下载包说明
           - **macOS Apple Silicon**：\`PrismCap-${TAG}-macos-arm64.zip\`（解压后将 \`棱影.app\` 拖入 \`/Applications\` 或 \`~/Applications\`，首次运行如遇未签名提示可执行 \`xattr -cr ~/Applications/棱影.app\`）
-          - **Windows 轻量包**：\`ControlForge-win-x64-portable.zip\`（需已安装 \`.NET 8 Desktop Runtime\`）
-          - **Windows 独立便携包**：\`ControlForge-win-x64-standalone.zip\`（零前置依赖，解压即点即用；首次运行遇 SmartScreen 提示请点“更多信息 → 仍要运行”）
+          - **Windows 轻量包**：\`PrismCap-${TAG}-win-x64-portable.zip\`（需已安装 \`.NET 8 Desktop Runtime\`）
+          - **Windows 独立便携包**：\`PrismCap-${TAG}-win-x64-standalone.zip\`（零前置依赖，解压即点即用；首次运行遇 SmartScreen 提示请点“更多信息 → 仍要运行”）
           - **完整性校验**：所有安装包校验值均收录于 \`SHA256SUMS.txt\`。
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
