@@ -354,7 +354,7 @@ public sealed class BasketAndNamingTests
             using JsonDocument doc = JsonDocument.Parse(manifestRaw);
             JsonElement root = doc.RootElement;
             Assert.Equal("ControlForge", root.GetProperty("generator").GetString());
-            Assert.Equal("0.4.0", root.GetProperty("version").GetString());
+            Assert.Equal("0.6.0", root.GetProperty("version").GetString());
             Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("created_at").GetString()));
             Assert.Equal(bundle.BundleDir, root.GetProperty("bundle_dir").GetString());
 

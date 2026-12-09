@@ -11,6 +11,7 @@ mod tests;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::analyzer::{analyze_text_layout_json, analyze_video_frames_json, format_capture_filename_json};
@@ -28,6 +29,12 @@ struct Runtime {
     recorder: RecorderEngine,
     keep_awake: KeepAwakeManager,
     wifi_device: Option<String>,
+}
+
+static RECORD_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+fn next_record_id(prefix: &str, ep: u64) -> String {
+    let seq = RECORD_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{ep}-{seq}")
 }
 
 static STORE: OnceLock<Mutex<StateStore>> = OnceLock::new();
@@ -125,7 +132,7 @@ pub extern "C" fn cf_stop_recording() -> *mut c_char {
             let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
             s.sync_from_disk_if_changed();
             s.push_record(CaptureRecord {
-                id: format!("rec-{ep}"), kind: "recording".into(), mode: out.mode.clone(), path: path.clone(),
+                id: next_record_id("rec", ep), kind: "recording".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: Some(out.duration_secs),
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
                 ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
@@ -164,7 +171,7 @@ pub extern "C" fn cf_take_screenshot(mode: i32) -> *mut c_char {
             let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
             s.sync_from_disk_if_changed();
             s.push_record(CaptureRecord {
-                id: format!("shot-{ep}"), kind: "screenshot".into(), mode: out.mode.clone(), path: path.clone(),
+                id: next_record_id("shot", ep), kind: "screenshot".into(), mode: out.mode.clone(), path: path.clone(),
                 created_at_epoch: ep, size_bytes: out.size_bytes, duration_secs: None,
                 display_title: None, content_date: None, category: None, app_name: None, summary: None,
                 ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
@@ -193,7 +200,7 @@ pub extern "C" fn cf_register_capture_record(kind: *const c_char, mode: *const c
         let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
         s.sync_from_disk_if_changed();
         s.push_record(CaptureRecord {
-            id: format!("ext-{ep}"), kind: k, mode: m, path: p.clone(), created_at_epoch: ep, size_bytes: size,
+            id: next_record_id("ext", ep), kind: k, mode: m, path: p.clone(), created_at_epoch: ep, size_bytes: size,
             duration_secs: (duration_secs >= 0).then_some(duration_secs as u64),
             display_title: None, content_date: None, category: None, app_name: None, summary: None,
             ocr_text: None, amount_cents: None, invoice_no: None, sensitive_count: None,
